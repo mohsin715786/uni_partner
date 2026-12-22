@@ -92,7 +92,7 @@ class NotificationService {
     await _notificationsPlugin.show(
       id: 0,
       title: 'UniPartner',
-      body: 'Notifications are working.',
+      body: 'Notifications are working cleanly.',
       notificationDetails: details,
     );
   }
@@ -177,6 +177,9 @@ class NotificationService {
     required String courseName,
     required DateTime dueDate,
   }) async {
+    // 1. Cancel existing stale notification ID
+    await cancelNotification(id);
+
     final now = DateTime.now();
 
     final dueDay = DateTime(
@@ -185,7 +188,7 @@ class NotificationService {
       dueDate.day,
     );
 
-    // Normal reminder: 9:00 AM on the day BEFORE the due date
+    // Normal reminder: 9:00 AM on the day BEFORE due date
     final preferredReminder = DateTime(
       dueDay.year,
       dueDay.month,
@@ -194,7 +197,7 @@ class NotificationService {
       0,
     );
 
-    // Fallback reminder: 9:00 AM on the assignment due date
+    // Fallback reminder: 9:00 AM on due date
     final fallbackReminder = DateTime(
       dueDay.year,
       dueDay.month,
@@ -203,18 +206,24 @@ class NotificationService {
       0,
     );
 
+    // Near-term reminder for same-day/next-day demo
+    final nearTermReminder = now.add(const Duration(minutes: 1));
+
     DateTime? targetReminderTime;
-    String notificationTitle = 'Assignment Due Tomorrow';
+    String notificationTitle = 'Assignment Reminder: $assignmentTitle';
 
     if (preferredReminder.isAfter(now)) {
       targetReminderTime = preferredReminder;
-      notificationTitle = 'Assignment Due Tomorrow';
+      notificationTitle = 'Assignment Due Tomorrow: $assignmentTitle';
     } else if (fallbackReminder.isAfter(now)) {
       targetReminderTime = fallbackReminder;
-      notificationTitle = 'Assignment Due Today';
+      notificationTitle = 'Assignment Due Today: $assignmentTitle';
+    } else if (dueDate.isAfter(now)) {
+      targetReminderTime = nearTermReminder;
+      notificationTitle = 'Upcoming Assignment: $assignmentTitle';
     } else {
       debugPrint(
-          'Skipped Assignment reminder for $assignmentTitle because reminder time already passed.');
+          'Skipped Assignment reminder for $assignmentTitle because due date passed.');
       return;
     }
 
@@ -229,11 +238,13 @@ class NotificationService {
       priority: Priority.high,
     );
 
+    final dateFormatted = '${dueDate.day}/${dueDate.month}/${dueDate.year}';
+
     try {
       await _notificationsPlugin.zonedSchedule(
         id: id,
         title: notificationTitle,
-        body: '$courseName - $assignmentTitle',
+        body: 'Due on $dateFormatted • $courseName',
         scheduledDate: scheduledTzDateTime,
         notificationDetails: const NotificationDetails(android: androidDetails),
         androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
@@ -246,13 +257,13 @@ class NotificationService {
   }
 
   Future<void> syncAssignmentReminders(List<Assignment> assignments) async {
-    final validAssignments =
-        assignments.where((a) => !a.isCompleted && !a.isOverdue).toList();
+    final pendingAssignments =
+        assignments.where((a) => !a.isCompleted).toList();
 
     debugPrint(
-        'Synchronizing ${validAssignments.length} pending assignment reminders.');
+        'Synchronizing ${pendingAssignments.length} pending assignment reminders.');
 
-    for (final assignment in validAssignments) {
+    for (final assignment in pendingAssignments) {
       final notifId = getAssignmentNotificationId(assignment.id);
       await scheduleAssignmentReminder(
         id: notifId,
@@ -295,7 +306,6 @@ class NotificationService {
       final parts = cleanStr.split(RegExp(r'\s+'));
 
       if (parts.length == 2) {
-        // 12-hour format with AM/PM e.g. "09:00 AM" or "2:30 PM"
         final timeParts = parts[0].split(':');
         if (timeParts.length != 2) return null;
 
@@ -317,7 +327,6 @@ class NotificationService {
 
         return _TimeParts(hour: hour, minute: minute);
       } else if (parts.length == 1) {
-        // 24-hour format e.g. "14:30" or "09:00" or "00:10"
         final timeParts = parts[0].split(':');
         if (timeParts.length != 2) return null;
 
@@ -425,39 +434,8 @@ class NotificationService {
   }
 
   // ==========================================
-  // DEBUG TEST HELPERS
+  // DEBUG / DEMO TEST HELPERS
   // ==========================================
-  Future<void> scheduleTestReminderInOneMinute({
-    required int id,
-    required String courseName,
-    required String examTitle,
-  }) async {
-    final reminderTime = DateTime.now().add(const Duration(minutes: 1));
-    final scheduledTzDateTime = tz.TZDateTime.from(reminderTime, tz.local);
-
-    const AndroidNotificationDetails androidDetails = AndroidNotificationDetails(
-      _channelId,
-      _channelName,
-      channelDescription: _channelDescription,
-      importance: Importance.high,
-      priority: Priority.high,
-    );
-
-    try {
-      await _notificationsPlugin.zonedSchedule(
-        id: id,
-        title: 'Exam Test Reminder',
-        body: '$courseName - $examTitle (1 Minute Test)',
-        scheduledDate: scheduledTzDateTime,
-        notificationDetails: const NotificationDetails(android: androidDetails),
-        androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
-      );
-      debugPrint('Scheduled 1-minute test reminder at $scheduledTzDateTime');
-    } catch (e) {
-      debugPrint('Error scheduling test notification: $e');
-    }
-  }
-
   Future<void> scheduleTestAssignmentReminderInOneMinute({
     required int id,
     required String courseName,
@@ -477,8 +455,8 @@ class NotificationService {
     try {
       await _notificationsPlugin.zonedSchedule(
         id: id,
-        title: 'Assignment Test Reminder',
-        body: '$courseName - $assignmentTitle (1 Minute Test)',
+        title: 'Assignment Reminder: $assignmentTitle',
+        body: '$courseName • Exhibition Demo Test Reminder (1 Minute)',
         scheduledDate: scheduledTzDateTime,
         notificationDetails: const NotificationDetails(android: androidDetails),
         androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
@@ -487,38 +465,6 @@ class NotificationService {
           'Scheduled 1-minute assignment test reminder at $scheduledTzDateTime');
     } catch (e) {
       debugPrint('Error scheduling assignment test notification: $e');
-    }
-  }
-
-  Future<void> scheduleTestClassReminderInOneMinute({
-    required int id,
-    required String courseName,
-    required String room,
-  }) async {
-    final reminderTime = DateTime.now().add(const Duration(minutes: 1));
-    final scheduledTzDateTime = tz.TZDateTime.from(reminderTime, tz.local);
-
-    const AndroidNotificationDetails androidDetails = AndroidNotificationDetails(
-      _channelId,
-      _channelName,
-      channelDescription: _channelDescription,
-      importance: Importance.high,
-      priority: Priority.high,
-    );
-
-    try {
-      await _notificationsPlugin.zonedSchedule(
-        id: id,
-        title: 'Class Test Reminder',
-        body: '$courseName starts in 15 minutes - Room $room (1 Minute Test)',
-        scheduledDate: scheduledTzDateTime,
-        notificationDetails: const NotificationDetails(android: androidDetails),
-        androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
-      );
-      debugPrint(
-          'Scheduled 1-minute class test reminder at $scheduledTzDateTime');
-    } catch (e) {
-      debugPrint('Error scheduling class test notification: $e');
     }
   }
 

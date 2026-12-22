@@ -1,4 +1,3 @@
-import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:uni_partner/providers/app_data_provider.dart';
@@ -11,10 +10,6 @@ import 'package:uni_partner/utils/theme.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-
-  // Initialize Firebase for native Android google-services.json configuration
-  await Firebase.initializeApp();
-  debugPrint('Firebase initialized: ${Firebase.apps.map((e) => e.name).toList()}');
 
   await NotificationService.instance.initialize();
 
@@ -38,6 +33,13 @@ class UniPartnerApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       title: 'UniPartner',
       theme: NeoTheme.themeData,
+      builder: (context, child) {
+        return MediaQuery.withClampedTextScaling(
+          minScaleFactor: 0.85,
+          maxScaleFactor: 1.15,
+          child: child ?? const SizedBox.shrink(),
+        );
+      },
       home: Consumer<AuthProvider>(
         builder: (context, auth, child) {
           // Loading State while restoring session from SharedPreferences

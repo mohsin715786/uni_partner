@@ -4,6 +4,8 @@ import 'package:uni_partner/models/semester_model.dart';
 import 'package:uni_partner/providers/app_data_provider.dart';
 import 'package:uni_partner/screens/gpa/add_course_grade_screen.dart';
 import 'package:uni_partner/utils/gpa_calculator.dart';
+import 'package:uni_partner/utils/theme.dart';
+import 'package:uni_partner/widgets/neo_card.dart';
 
 class GpaScreen extends StatefulWidget {
   const GpaScreen({super.key});
@@ -13,230 +15,254 @@ class GpaScreen extends StatefulWidget {
 }
 
 class _GpaScreenState extends State<GpaScreen> {
-  // Target GPA Calculator Controllers & State (local UI state)
-  final _targetFormKey = GlobalKey<FormState>();
+  // Target GPA Calculator Controllers
   final TextEditingController _targetCgpaController = TextEditingController();
-  final TextEditingController _futureChController = TextEditingController();
+  final TextEditingController _plannedCreditHoursController =
+      TextEditingController();
+
   String? _targetCalculationResult;
+  bool _targetHasError = false;
 
   @override
   void dispose() {
     _targetCgpaController.dispose();
-    _futureChController.dispose();
+    _plannedCreditHoursController.dispose();
     super.dispose();
   }
 
-  void _calculateTargetGpa(double currentCgpa, int completedCreditHours) {
-    if (!_targetFormKey.currentState!.validate()) return;
+  void _calculateTargetGpa(double currentCgpa, int totalCredits) {
+    final targetStr = _targetCgpaController.text.trim();
+    final plannedStr = _plannedCreditHoursController.text.trim();
 
-    final targetCgpa = double.tryParse(_targetCgpaController.text.trim());
-    final futureCh = int.tryParse(_futureChController.text.trim());
+    final targetCgpa = double.tryParse(targetStr);
+    final plannedCredits = int.tryParse(plannedStr);
 
-    if (targetCgpa == null || futureCh == null || futureCh <= 0) {
+    if (targetCgpa == null || plannedCredits == null || plannedCredits <= 0) {
       setState(() {
-        _targetCalculationResult = 'Please enter valid numbers.';
+        _targetCalculationResult = 'Please enter valid target CGPA & credit hours.';
+        _targetHasError = true;
       });
       return;
     }
 
-    final currentPoints = currentCgpa * completedCreditHours;
-    final targetTotalPoints = targetCgpa * (completedCreditHours + futureCh);
-    final requiredFuturePoints = targetTotalPoints - currentPoints;
-    final requiredGpa = requiredFuturePoints / futureCh;
+    if (targetCgpa > 4.0 || targetCgpa < 0.0) {
+      setState(() {
+        _targetCalculationResult = 'Target CGPA must be between 0.0 and 4.0.';
+        _targetHasError = true;
+      });
+      return;
+    }
+
+    final requiredGpa = GpaCalculator.calculateRequiredGpa(
+      currentCgpa: currentCgpa,
+      completedCredits: totalCredits,
+      targetCgpa: targetCgpa,
+      plannedCredits: plannedCredits,
+    );
 
     setState(() {
       if (requiredGpa > 4.0) {
         _targetCalculationResult =
-            'Target CGPA is not achievable with the entered credit hours.';
-      } else if (requiredGpa < 0) {
-        _targetCalculationResult = 'You have already exceeded this target.';
+            'Required GPA (${requiredGpa.toStringAsFixed(2)}) exceeds 4.00. Unachievable in $plannedCredits credit hours.';
+        _targetHasError = true;
+      } else if (requiredGpa < 0.0) {
+        _targetCalculationResult =
+            'Target already achieved! Minimum 0.00 GPA required.';
+        _targetHasError = false;
       } else {
         _targetCalculationResult =
-            'You need approximately ${requiredGpa.toStringAsFixed(2)} GPA in the next $futureCh credit hours.';
+            'You need a ${requiredGpa.toStringAsFixed(2)} GPA over your next $plannedCredits credit hours to reach $targetCgpa CGPA.';
+        _targetHasError = false;
       }
     });
+  }
+
+  void _showDeleteGradeDialog(CourseGrade grade) {
+    showDialog(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        title: const Text('Delete Course Grade?'),
+        content: Text('Remove ${grade.courseName} from current semester?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogCtx),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () {
+              context
+                  .read<AppDataProvider>()
+                  .deleteCurrentSemesterCourse(grade.id);
+              Navigator.pop(dialogCtx);
+            },
+            child: const Text('Delete', style: TextStyle(color: Colors.red)),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final appData = context.watch<AppDataProvider>();
 
-    final currentSemesterCourses = appData.currentSemesterCourses;
+    final currentCourses = appData.currentSemesterCourses;
     final previousSemesters = appData.previousSemesters;
 
-    // Current Semester Metrics
-    final currentGpa = GpaCalculator.calculateGpa(currentSemesterCourses);
-    final currentTotalCh =
-        GpaCalculator.getTotalCreditHours(currentSemesterCourses);
+    final currentGpa = GpaCalculator.calculateGpa(currentCourses);
+    final cgpa = GpaCalculator.calculateCgpa(previousSemesters);
 
-    // Combine all semesters (previous + current) for CGPA
-    final allSemesters = [
-      ...previousSemesters,
-      SemesterResult(
-        id: 'current',
-        semesterName: 'Current Semester',
-        courses: currentSemesterCourses,
-      ),
-    ];
-
-    final cgpa = GpaCalculator.calculateCgpa(allSemesters);
-    final totalCumulativeCh =
-        GpaCalculator.getTotalCreditHoursFromSemesters(allSemesters);
+    final totalCompletedCredits =
+        GpaCalculator.getTotalCreditHours(currentCourses) +
+            GpaCalculator.getTotalCreditHoursFromSemesters(previousSemesters);
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('GPA / CGPA'),
+        title: const Text('GPA / CGPA Calculator'),
       ),
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(16.0),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // GPA & CGPA Summary Cards Row
-            Row(
-              children: [
-                Expanded(
-                  child: Card(
-                    elevation: 2,
-                    color: Colors.indigo.shade50,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.all(14.0),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text(
-                            'Current Semester',
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w500,
-                              color: Colors.indigo,
-                            ),
+            // SUMMARY HEADER CARD
+            NeoCard(
+              backgroundColor: NeoTheme.yellow,
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Current Semester GPA',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.black54,
                           ),
-                          const SizedBox(height: 6),
-                          Text(
-                            currentGpa.toStringAsFixed(2),
-                            style: const TextStyle(
-                              fontSize: 26,
-                              fontWeight: FontWeight.bold,
-                              color: Colors.indigo,
-                            ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          currentGpa.toStringAsFixed(2),
+                          style: const TextStyle(
+                            fontSize: 28,
+                            fontWeight: FontWeight.w900,
+                            color: NeoTheme.stroke,
                           ),
-                          const SizedBox(height: 4),
-                          Text(
-                            '$currentTotalCh Credit Hours',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: Colors.indigo.shade700,
-                            ),
-                          ),
-                        ],
-                      ),
+                        ),
+                      ],
                     ),
                   ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Card(
-                    elevation: 2,
-                    color: Colors.teal.shade50,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.all(14.0),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text(
-                            'Cumulative GPA',
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w500,
-                              color: Colors.teal,
-                            ),
+                  Container(
+                    height: 40,
+                    width: 2,
+                    color: NeoTheme.stroke,
+                  ),
+                  const SizedBox(width: 16),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Cumulative CGPA',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.black54,
                           ),
-                          const SizedBox(height: 6),
-                          Text(
-                            cgpa.toStringAsFixed(2),
-                            style: const TextStyle(
-                              fontSize: 26,
-                              fontWeight: FontWeight.bold,
-                              color: Colors.teal,
-                            ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          cgpa.toStringAsFixed(2),
+                          style: const TextStyle(
+                            fontSize: 28,
+                            fontWeight: FontWeight.w900,
+                            color: NeoTheme.stroke,
                           ),
-                          const SizedBox(height: 4),
-                          Text(
-                            '$totalCumulativeCh Total CH',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: Colors.teal.shade700,
-                            ),
-                          ),
-                        ],
-                      ),
+                        ),
+                      ],
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-            const SizedBox(height: 24),
+            const SizedBox(height: 20),
 
-            // Current Semester Course List
+            // CURRENT SEMESTER COURSES SECTION
             const Text(
-              'Current Semester Courses',
+              'CURRENT SEMESTER COURSES',
               style: TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.bold,
+                fontSize: 13,
+                fontWeight: FontWeight.w900,
+                color: Colors.black54,
+                letterSpacing: 1.1,
               ),
             ),
             const SizedBox(height: 10),
-            if (currentSemesterCourses.isEmpty)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 16.0),
-                child: Text(
-                  'No courses added to current semester.',
-                  style: TextStyle(color: Colors.grey),
+
+            if (currentCourses.isEmpty)
+              NeoCard(
+                child: const Center(
+                  child: Padding(
+                    padding: EdgeInsets.all(16.0),
+                    child: Text(
+                      'No course grades added for this semester.\nTap + below to add your grades.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: Colors.black54),
+                    ),
+                  ),
                 ),
               )
             else
-              ...currentSemesterCourses.map((course) {
-                final gradePoint = GpaCalculator.gradeToPoint(course.grade);
-
-                return Card(
-                  elevation: 1,
-                  margin: const EdgeInsets.only(bottom: 10.0),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: ListTile(
-                    title: Text(
-                      course.courseName,
-                      style: const TextStyle(fontWeight: FontWeight.bold),
-                    ),
-                    subtitle: Text(
-                      '${course.creditHours} Credit Hours  |  Grade: ${course.grade}',
-                    ),
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
+              ...currentCourses.map(
+                (grade) => Padding(
+                  padding: const EdgeInsets.only(bottom: 10.0),
+                  child: NeoCard(
+                    padding: const EdgeInsets.all(12),
+                    child: Row(
                       children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                grade.courseName,
+                                style: const TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w900,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                '${grade.creditHours} Credit ${grade.creditHours == 1 ? 'Hour' : 'Hours'}',
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  color: Colors.black87,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                         Container(
                           padding: const EdgeInsets.symmetric(
                             horizontal: 10,
                             vertical: 4,
                           ),
                           decoration: BoxDecoration(
-                            color: Colors.indigo.shade100,
-                            borderRadius: BorderRadius.circular(12),
+                            color: NeoTheme.mint,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                              color: NeoTheme.stroke,
+                              width: 1.5,
+                            ),
                           ),
                           child: Text(
-                            '${gradePoint.toStringAsFixed(2)} pts',
-                            style: TextStyle(
-                              color: Colors.indigo.shade900,
-                              fontWeight: FontWeight.bold,
-                              fontSize: 12,
+                            grade.grade,
+                            style: const TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w900,
+                              color: NeoTheme.stroke,
                             ),
                           ),
                         ),
@@ -244,165 +270,116 @@ class _GpaScreenState extends State<GpaScreen> {
                           icon: const Icon(
                             Icons.delete_outline,
                             color: Colors.red,
+                            size: 20,
                           ),
-                          onPressed: () {
-                            context
-                                .read<AppDataProvider>()
-                                .deleteCurrentSemesterCourse(course.id);
-                          },
+                          onPressed: () => _showDeleteGradeDialog(grade),
                         ),
                       ],
                     ),
                   ),
-                );
-              }),
-            const SizedBox(height: 24),
+                ),
+              ),
+            const SizedBox(height: 20),
 
-            // Previous Semesters Section
+            // TARGET GPA CALCULATOR
             const Text(
-              'Previous Semesters',
+              'TARGET GPA PLANNER',
               style: TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.bold,
+                fontSize: 13,
+                fontWeight: FontWeight.w900,
+                color: Colors.black54,
+                letterSpacing: 1.1,
               ),
             ),
             const SizedBox(height: 10),
-            ...previousSemesters.map((semester) {
-              final semGpa = GpaCalculator.calculateGpa(semester.courses);
-              final semCh =
-                  GpaCalculator.getTotalCreditHours(semester.courses);
 
-              return Card(
-                elevation: 1,
-                margin: const EdgeInsets.only(bottom: 10.0),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: ExpansionTile(
-                  title: Text(
-                    semester.semesterName,
-                    style: const TextStyle(fontWeight: FontWeight.bold),
+            NeoCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Calculate Required Future GPA',
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w900,
+                    ),
                   ),
-                  subtitle: Text(
-                    'GPA: ${semGpa.toStringAsFixed(2)}  |  $semCh Credit Hours',
-                  ),
-                  children: semester.courses.map((course) {
-                    final gradePoint =
-                        GpaCalculator.gradeToPoint(course.grade);
-
-                    return ListTile(
-                      dense: true,
-                      contentPadding:
-                          const EdgeInsets.symmetric(horizontal: 24),
-                      title: Text(course.courseName),
-                      subtitle: Text('${course.creditHours} CH'),
-                      trailing: Text(
-                        '${course.grade} (${gradePoint.toStringAsFixed(2)})',
-                        style: const TextStyle(
-                          fontWeight: FontWeight.bold,
-                          fontSize: 13,
-                        ),
-                      ),
-                    );
-                  }).toList(),
-                ),
-              );
-            }),
-            const SizedBox(height: 24),
-
-            // GPA Target Calculator Section
-            Card(
-              elevation: 2,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.all(16.0),
-                child: Form(
-                  key: _targetFormKey,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                  const SizedBox(height: 12),
+                  Row(
                     children: [
-                      const Text(
-                        'GPA Target Calculator',
-                        style: TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      TextFormField(
-                        controller: _targetCgpaController,
-                        keyboardType: const TextInputType.numberWithOptions(
-                          decimal: true,
-                        ),
-                        decoration: const InputDecoration(
-                          labelText: 'Target CGPA (e.g. 3.50)',
-                          border: OutlineInputBorder(),
-                          prefixIcon: Icon(Icons.track_changes),
-                        ),
-                        validator: (value) {
-                          if (value == null || value.trim().isEmpty) {
-                            return 'Please enter target CGPA';
-                          }
-                          return null;
-                        },
-                      ),
-                      const SizedBox(height: 12),
-                      TextFormField(
-                        controller: _futureChController,
-                        keyboardType: TextInputType.number,
-                        decoration: const InputDecoration(
-                          labelText: 'Expected Future Credit Hours (e.g. 15)',
-                          border: OutlineInputBorder(),
-                          prefixIcon: Icon(Icons.school),
-                        ),
-                        validator: (value) {
-                          if (value == null || value.trim().isEmpty) {
-                            return 'Please enter future credit hours';
-                          }
-                          return null;
-                        },
-                      ),
-                      const SizedBox(height: 16),
-                      SizedBox(
-                        width: double.infinity,
-                        child: ElevatedButton(
-                          onPressed: () {
-                            _calculateTargetGpa(cgpa, totalCumulativeCh);
-                          },
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: Colors.indigo,
-                            foregroundColor: Colors.white,
-                            padding: const EdgeInsets.symmetric(vertical: 12),
+                      Expanded(
+                        child: TextField(
+                          controller: _targetCgpaController,
+                          keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true,
                           ),
-                          child: const Text('Calculate Required GPA'),
-                        ),
-                      ),
-                      if (_targetCalculationResult != null) ...[
-                        const SizedBox(height: 12),
-                        Container(
-                          padding: const EdgeInsets.all(12),
-                          decoration: BoxDecoration(
-                            color: Colors.indigo.shade50,
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Text(
-                            _targetCalculationResult!,
-                            style: const TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w600,
-                              color: Colors.indigo,
-                            ),
+                          decoration: const InputDecoration(
+                            labelText: 'Target CGPA',
+                            hintText: 'e.g. 3.50',
+                            border: OutlineInputBorder(),
                           ),
                         ),
-                      ],
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: TextField(
+                          controller: _plannedCreditHoursController,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(
+                            labelText: 'Next Credits',
+                            hintText: 'e.g. 18',
+                            border: OutlineInputBorder(),
+                          ),
+                        ),
+                      ),
                     ],
                   ),
-                ),
+                  const SizedBox(height: 12),
+                  ElevatedButton(
+                    onPressed: () =>
+                        _calculateTargetGpa(cgpa, totalCompletedCredits),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: NeoTheme.blue,
+                      foregroundColor: NeoTheme.stroke,
+                      minimumSize: const Size(double.infinity, 44),
+                    ),
+                    child: const Text(
+                      'Calculate Target GPA',
+                      style: TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                  if (_targetCalculationResult != null) ...[
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: _targetHasError
+                            ? Colors.red.shade50
+                            : NeoTheme.mint.withValues(alpha: 0.5),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: _targetHasError
+                              ? Colors.red.shade300
+                              : NeoTheme.stroke,
+                          width: 1.5,
+                        ),
+                      ),
+                      child: Text(
+                        _targetCalculationResult!,
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.bold,
+                          color: _targetHasError
+                              ? Colors.red.shade900
+                              : NeoTheme.stroke,
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
               ),
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 80),
           ],
         ),
       ),
@@ -418,8 +395,9 @@ class _GpaScreenState extends State<GpaScreen> {
             ),
           );
 
-          if (newCourse != null && mounted) {
-            context.read<AppDataProvider>().addCurrentSemesterCourse(newCourse);
+          if (newCourse != null && context.mounted) {
+            final appData = context.read<AppDataProvider>();
+            appData.addCurrentSemesterCourse(newCourse);
           }
         },
         backgroundColor: Colors.indigo,

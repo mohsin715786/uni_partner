@@ -4,6 +4,8 @@ class AttendanceCourse {
   final String courseName;
   int attendedClasses;
   int totalClasses;
+  int creditHours;
+  int semesterTotalClasses;
 
   static const double requiredAttendance = 75.0;
 
@@ -11,25 +13,67 @@ class AttendanceCourse {
     required this.id,
     this.courseId,
     required this.courseName,
-    this.attendedClasses = 0,
-    this.totalClasses = 0,
-  });
+    int attendedClasses = 0,
+    int totalClasses = 0,
+    this.creditHours = 3,
+    int? semesterTotalClasses,
+  })  : semesterTotalClasses =
+            semesterTotalClasses ?? defaultSemesterLectures(creditHours),
+        totalClasses = totalClasses.clamp(
+          0,
+          semesterTotalClasses ?? defaultSemesterLectures(creditHours),
+        ),
+        attendedClasses = attendedClasses.clamp(
+          0,
+          totalClasses.clamp(
+            0,
+            semesterTotalClasses ?? defaultSemesterLectures(creditHours),
+          ),
+        );
 
-  /// Calculates current attendance percentage (0 to 100).
+  /// Standard semester lecture quota based on credit hours (32 for >=3 cr hr; 16 for 1-2 cr hr).
+  static int defaultSemesterLectures(int creditHours) =>
+      creditHours >= 3 ? 32 : 16;
+
+  /// Calculates current attendance percentage (0 to 100) based on classes held so far.
   double get attendancePercentage {
-    if (totalClasses == 0) return 0.0;
-    return (attendedClasses / totalClasses) * 100.0;
+    if (totalClasses <= 0) return 0.0;
+    return ((attendedClasses / totalClasses) * 100.0).clamp(0.0, 100.0);
   }
 
-  /// Marks the student as Present for a class.
+  /// Number of absences recorded in held classes so far.
+  int get absentClasses =>
+      (totalClasses - attendedClasses).clamp(0, semesterTotalClasses);
+
+  /// Remaining unheld lectures in the semester.
+  int get remainingClasses =>
+      (semesterTotalClasses - totalClasses).clamp(0, semesterTotalClasses);
+
+  /// Minimum total attended classes required across the entire semester to hit 75%.
+  int get requiredSemesterClasses =>
+      (semesterTotalClasses * (requiredAttendance / 100.0)).ceil();
+
+  /// Maximum total absences allowed across the entire semester.
+  int get maxAllowedAbsences =>
+      (semesterTotalClasses - requiredSemesterClasses)
+          .clamp(0, semesterTotalClasses);
+
+  /// Remaining allowed absences for the rest of the semester (never negative).
+  int get remainingAllowedAbsences =>
+      (maxAllowedAbsences - absentClasses).clamp(0, maxAllowedAbsences);
+
+  /// Marks the student as Present for a class (increments both attended and held classes).
   void markPresent() {
-    attendedClasses++;
-    totalClasses++;
+    if (totalClasses >= semesterTotalClasses) return;
+    totalClasses = (totalClasses + 1).clamp(0, semesterTotalClasses);
+    attendedClasses = (attendedClasses + 1).clamp(0, totalClasses);
   }
 
-  /// Marks the student as Absent for a class.
+  /// Marks the student as Absent for a class (increments held classes only).
   void markAbsent() {
-    totalClasses++;
+    if (totalClasses >= semesterTotalClasses) return;
+    totalClasses = (totalClasses + 1).clamp(0, semesterTotalClasses);
+    attendedClasses = attendedClasses.clamp(0, totalClasses);
   }
 
   /// Resets attendance counts back to zero.
@@ -40,32 +84,19 @@ class AttendanceCourse {
 
   /// Calculates how many consecutive future classes must be attended to reach requiredAttendance (75%).
   int get classesNeededToReachTarget {
-    if (totalClasses == 0) return 0;
-    if (attendancePercentage >= requiredAttendance) return 0;
+    if (totalClasses == 0 || attendancePercentage >= requiredAttendance) return 0;
 
-    // Formula: target = requiredAttendance / 100 (0.75)
-    // needed = ((target * totalClasses) - attendedClasses) / (1 - target)
     const double target = requiredAttendance / 100.0;
     final double needed =
         ((target * totalClasses) - attendedClasses) / (1.0 - target);
 
     final int result = needed.ceil();
-    return result < 0 ? 0 : result;
+    return result < 0 ? 0 : (result > 999 ? 999 : result);
   }
 
-  /// Calculates how many future classes can be missed while remaining at or above requiredAttendance (75%).
-  int get classesCanMiss {
-    if (totalClasses == 0) return 0;
-    if (attendancePercentage < requiredAttendance) return 0;
-
-    // Formula: target = requiredAttendance / 100 (0.75)
-    // canMiss = (attendedClasses / target) - totalClasses
-    const double target = requiredAttendance / 100.0;
-    final double canMiss = (attendedClasses / target) - totalClasses;
-
-    final int result = canMiss.floor();
-    return result < 0 ? 0 : result;
-  }
+  /// Whether 75% attendance is still mathematically achievable by attending all remaining unheld classes.
+  bool get isTargetAchievable =>
+      (attendedClasses + remainingClasses) >= requiredSemesterClasses;
 
   Map<String, dynamic> toJson() {
     return {
@@ -74,16 +105,36 @@ class AttendanceCourse {
       'courseName': courseName,
       'attendedClasses': attendedClasses,
       'totalClasses': totalClasses,
+      'creditHours': creditHours,
+      'semesterTotalClasses': semesterTotalClasses,
     };
   }
 
   factory AttendanceCourse.fromJson(Map<String, dynamic> json) {
+    final creditHours = json['creditHours'] as int? ?? 3;
+    final int semesterTotalClasses = json['semesterTotalClasses'] as int? ??
+        defaultSemesterLectures(creditHours);
+
+    var rawTotal = json['totalClasses'] as int? ?? 0;
+    var rawAttended = json['attendedClasses'] as int? ?? 0;
+
+    // Legacy data migration: If 'semesterTotalClasses' is not present in json and totalClasses > attendedClasses + 5
+    if (!json.containsKey('semesterTotalClasses') &&
+        rawTotal > rawAttended + 5) {
+      rawTotal = rawAttended;
+    }
+
+    final int clampedTotal = rawTotal.clamp(0, semesterTotalClasses);
+    final int clampedAttended = rawAttended.clamp(0, clampedTotal);
+
     return AttendanceCourse(
       id: json['id'] as String,
       courseId: json['courseId'] as String?,
       courseName: json['courseName'] as String,
-      attendedClasses: json['attendedClasses'] as int? ?? 0,
-      totalClasses: json['totalClasses'] as int? ?? 0,
+      attendedClasses: clampedAttended,
+      totalClasses: clampedTotal,
+      creditHours: creditHours,
+      semesterTotalClasses: semesterTotalClasses,
     );
   }
 }

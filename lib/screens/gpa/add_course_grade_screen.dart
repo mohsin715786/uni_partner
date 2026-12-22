@@ -10,7 +10,8 @@ class AddCourseGradeScreen extends StatefulWidget {
 
 class _AddCourseGradeScreenState extends State<AddCourseGradeScreen> {
   final _formKey = GlobalKey<FormState>();
-  final TextEditingController _courseController = TextEditingController();
+
+  final TextEditingController _courseNameController = TextEditingController();
 
   int _selectedCreditHours = 3;
   String _selectedGrade = 'A';
@@ -33,20 +34,21 @@ class _AddCourseGradeScreenState extends State<AddCourseGradeScreen> {
 
   @override
   void dispose() {
-    _courseController.dispose();
+    _courseNameController.dispose();
     super.dispose();
   }
 
   void _submitForm() {
-    if (_formKey.currentState!.validate()) {
-      final newCourse = CourseGrade(
-        id: DateTime.now().millisecondsSinceEpoch.toString(),
-        courseName: _courseController.text.trim(),
-        creditHours: _selectedCreditHours,
-        grade: _selectedGrade,
-      );
-      Navigator.pop(context, newCourse);
-    }
+    if (!_formKey.currentState!.validate()) return;
+
+    final newCourseGrade = CourseGrade(
+      id: DateTime.now().millisecondsSinceEpoch.toString(),
+      courseName: _courseNameController.text.trim(),
+      creditHours: _selectedCreditHours,
+      grade: _selectedGrade,
+    );
+
+    Navigator.pop(context, newCourseGrade);
   }
 
   @override
@@ -63,7 +65,7 @@ class _AddCourseGradeScreenState extends State<AddCourseGradeScreen> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               TextFormField(
-                controller: _courseController,
+                controller: _courseNameController,
                 decoration: const InputDecoration(
                   labelText: 'Course Name',
                   border: OutlineInputBorder(),
@@ -78,7 +80,7 @@ class _AddCourseGradeScreenState extends State<AddCourseGradeScreen> {
               ),
               const SizedBox(height: 16),
               DropdownButtonFormField<int>(
-                value: _selectedCreditHours,
+                initialValue: _selectedCreditHours,
                 decoration: const InputDecoration(
                   labelText: 'Credit Hours',
                   border: OutlineInputBorder(),
@@ -100,7 +102,7 @@ class _AddCourseGradeScreenState extends State<AddCourseGradeScreen> {
               ),
               const SizedBox(height: 16),
               DropdownButtonFormField<String>(
-                value: _selectedGrade,
+                initialValue: _selectedGrade,
                 decoration: const InputDecoration(
                   labelText: 'Grade',
                   border: OutlineInputBorder(),
@@ -129,7 +131,7 @@ class _AddCourseGradeScreenState extends State<AddCourseGradeScreen> {
                   foregroundColor: Colors.white,
                 ),
                 child: const Text(
-                  'Add Course',
+                  'Add Grade',
                   style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
                 ),
               ),

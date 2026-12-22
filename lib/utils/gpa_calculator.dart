@@ -85,4 +85,17 @@ class GpaCalculator {
     }
     return total;
   }
+
+  /// Calculates required GPA for future planned credit hours to hit target CGPA.
+  static double calculateRequiredGpa({
+    required double currentCgpa,
+    required int completedCredits,
+    required double targetCgpa,
+    required int plannedCredits,
+  }) {
+    if (plannedCredits <= 0) return 0.0;
+    final totalCredits = completedCredits + plannedCredits;
+    final requiredPoints = (targetCgpa * totalCredits) - (currentCgpa * completedCredits);
+    return requiredPoints / plannedCredits;
+  }
 }

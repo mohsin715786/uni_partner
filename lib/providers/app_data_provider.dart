@@ -8,6 +8,9 @@ import 'package:uni_partner/models/exam_model.dart';
 import 'package:uni_partner/models/semester_model.dart';
 import 'package:uni_partner/models/semester_settings_model.dart';
 import 'package:uni_partner/models/timetable_model.dart';
+import 'package:uni_partner/models/user_model.dart';
+import 'package:uni_partner/services/home_widget_sync_service.dart';
+import 'package:uni_partner/services/kfueit_timetable_service.dart';
 import 'package:uni_partner/services/notification_service.dart';
 
 class AppDataProvider extends ChangeNotifier {
@@ -34,8 +37,192 @@ class AppDataProvider extends ChangeNotifier {
   List<Course> _courses = [];
   SemesterSettings? _semesterSettings;
 
+  // KFUEIT Timetable Sync State
+  List<String> _availableClasses = [];
+  String _selectedClass = '';
+  DateTime? _timetableLastSyncedAt;
+  bool _isSyncingTimetable = false;
+  String? _timetableSyncError;
+
+  List<String> get availableClasses => _availableClasses;
+  String get selectedClass => _selectedClass;
+  DateTime? get timetableLastSyncedAt => _timetableLastSyncedAt;
+  bool get isSyncingTimetable => _isSyncingTimetable;
+  String? get timetableSyncError => _timetableSyncError;
+
   AppDataProvider() {
     loadData();
+  }
+
+  void _syncHomeWidget() {
+    HomeWidgetSyncService.instance.syncFromProvider(this);
+  }
+
+  // ==========================================
+  // COURSE PARSING & DEDUPLICATION HELPERS
+  // ==========================================
+  ({String code, String title}) _parseKfueitCourse(String raw) {
+    final trimmed = raw.trim();
+    final match = RegExp(r'^([A-Za-z]+-\d+)\s*-\s*(.+)$').firstMatch(trimmed);
+    if (match != null) {
+      return (
+        code: match.group(1)!.toUpperCase(),
+        title: match.group(2)!.trim()
+      );
+    } else if (trimmed.contains('-')) {
+      final firstHyphen = trimmed.indexOf('-');
+      final code = trimmed.substring(0, firstHyphen).trim().toUpperCase();
+      final title = trimmed.substring(firstHyphen + 1).trim();
+      return (
+        code: code.isEmpty ? 'KFUEIT' : code,
+        title: title.isEmpty ? trimmed : title
+      );
+    } else {
+      return (code: 'KFUEIT', title: trimmed);
+    }
+  }
+
+  String _normalizeCourseTitle(String title) {
+    String clean = title.trim();
+    final prefixMatch = RegExp(r'^[A-Za-z]+-\d+\s*-\s*').firstMatch(clean);
+    if (prefixMatch != null) {
+      clean = clean.substring(prefixMatch.end).trim();
+    }
+    clean = clean.toLowerCase();
+    clean = clean.replaceAll('&', ' ');
+    clean = clean.replaceAll(RegExp(r'\band\b'), ' ');
+    clean = clean.replaceAll(RegExp(r'\bv\b'), '5');
+    clean = clean.replaceAll(RegExp(r'\biv\b'), '4');
+    clean = clean.replaceAll(RegExp(r'\biii\b'), '3');
+    clean = clean.replaceAll(RegExp(r'\bii\b'), '2');
+    clean = clean.replaceAll(RegExp(r'\bi\b'), '1');
+    clean = clean.replaceAll(RegExp(r'[^a-z0-9\s]'), ' ');
+    clean = clean.replaceAll(RegExp(r'\s+'), ' ').trim();
+    return clean;
+  }
+
+  void _deduplicateCourses() {
+    if (_courses.isEmpty) return;
+    final Map<String, List<Course>> groups = {};
+    for (final course in _courses) {
+      final norm = _normalizeCourseTitle(course.courseName);
+      groups.putIfAbsent(norm, () => []).add(course);
+    }
+
+    final List<Course> deduplicated = [];
+    final codeRegex = RegExp(r'^[A-Za-z]+-\d+$');
+
+    groups.forEach((normTitle, group) {
+      final base = group.first;
+      String bestCode = base.courseCode;
+      String bestTitle = _parseKfueitCourse(base.courseName).title;
+      int bestCreditHours = base.creditHours;
+      String bestInstructor = base.instructor;
+
+      for (final g in group) {
+        final parsed = _parseKfueitCourse(g.courseName);
+        if (parsed.title.length > bestTitle.length) {
+          bestTitle = parsed.title;
+        }
+        if (codeRegex.hasMatch(g.courseCode)) {
+          bestCode = g.courseCode;
+          bestCreditHours = g.creditHours;
+          if (g.instructor.trim().isNotEmpty) {
+            bestInstructor = g.instructor;
+          }
+        } else if (codeRegex.hasMatch(parsed.code)) {
+          bestCode = parsed.code;
+        }
+      }
+
+      deduplicated.add(
+        Course(
+          id: base.id,
+          courseName: bestTitle,
+          courseCode: bestCode,
+          creditHours: bestCreditHours,
+          instructor: bestInstructor,
+        ),
+      );
+    });
+
+    _courses = deduplicated;
+  }
+
+  Future<void> _syncCoursesToAttendance() async {
+    bool changed = false;
+    for (final course in _courses) {
+      final expectedTotal =
+          AttendanceCourse.defaultSemesterLectures(course.creditHours);
+      final existingIndex = _attendanceCourses.indexWhere((a) =>
+          a.id == course.id ||
+          (a.courseId != null && a.courseId == course.id) ||
+          _normalizeCourseTitle(a.courseName) ==
+              _normalizeCourseTitle(course.courseName));
+
+      if (existingIndex == -1) {
+        _attendanceCourses.add(
+          AttendanceCourse(
+            id: course.id,
+            courseId: course.id,
+            courseName: course.courseName,
+            attendedClasses: 0,
+            totalClasses: 0,
+            creditHours: course.creditHours,
+            semesterTotalClasses: expectedTotal,
+          ),
+        );
+        changed = true;
+      } else {
+        final existing = _attendanceCourses[existingIndex];
+        final int held = existing.totalClasses.clamp(0, expectedTotal);
+        final int attended = existing.attendedClasses.clamp(0, held);
+
+        if (existing.courseName != course.courseName ||
+            existing.courseId != course.id ||
+            existing.creditHours != course.creditHours ||
+            existing.semesterTotalClasses != expectedTotal ||
+            existing.totalClasses != held ||
+            existing.attendedClasses != attended) {
+          _attendanceCourses[existingIndex] = AttendanceCourse(
+            id: existing.id,
+            courseId: course.id,
+            courseName: course.courseName,
+            attendedClasses: attended,
+            totalClasses: held,
+            creditHours: course.creditHours,
+            semesterTotalClasses: expectedTotal,
+          );
+          changed = true;
+        }
+      }
+    }
+
+    for (int i = 0; i < _attendanceCourses.length; i++) {
+      final att = _attendanceCourses[i];
+      final expectedTotal =
+          AttendanceCourse.defaultSemesterLectures(att.creditHours);
+      final int held = att.totalClasses.clamp(0, expectedTotal);
+      final int attended = att.attendedClasses.clamp(0, held);
+      if (att.totalClasses != held ||
+          att.attendedClasses != attended ||
+          att.semesterTotalClasses != expectedTotal) {
+        _attendanceCourses[i] = AttendanceCourse(
+          id: att.id,
+          courseId: att.courseId,
+          courseName: att.courseName,
+          attendedClasses: attended,
+          totalClasses: held,
+          creditHours: att.creditHours,
+          semesterTotalClasses: expectedTotal,
+        );
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      await _saveAttendance();
+    }
   }
 
   // ==========================================
@@ -55,16 +242,36 @@ class AppDataProvider extends ChangeNotifier {
         _semesterSettings = null;
       }
 
-      // Load Courses
+      // Load Courses & Deduplicate
       final coursesString = prefs.getString(_coursesKey);
       if (coursesString != null && coursesString.isNotEmpty) {
         final List<dynamic> jsonList = jsonDecode(coursesString);
         _courses = jsonList
             .map((item) => Course.fromJson(item as Map<String, dynamic>))
             .toList();
+        final beforeCount = _courses.length;
+        _deduplicateCourses();
+        if (_courses.length != beforeCount ||
+            coursesString !=
+                jsonEncode(_courses.map((e) => e.toJson()).toList())) {
+          await _saveCourses();
+        }
       } else {
         _courses = [];
       }
+
+      // Load Attendance & Sync from _courses
+      final attendanceString = prefs.getString(_attendanceKey);
+      if (attendanceString != null && attendanceString.isNotEmpty) {
+        final List<dynamic> jsonList = jsonDecode(attendanceString);
+        _attendanceCourses = jsonList
+            .map((item) =>
+                AttendanceCourse.fromJson(item as Map<String, dynamic>))
+            .toList();
+      } else {
+        _attendanceCourses = [];
+      }
+      await _syncCoursesToAttendance();
 
       // Load Timetable
       final timetableString = prefs.getString(_timetableKey);
@@ -76,18 +283,6 @@ class AppDataProvider extends ChangeNotifier {
             .toList();
       } else {
         _timetableEntries = [];
-      }
-
-      // Load Attendance
-      final attendanceString = prefs.getString(_attendanceKey);
-      if (attendanceString != null && attendanceString.isNotEmpty) {
-        final List<dynamic> jsonList = jsonDecode(attendanceString);
-        _attendanceCourses = jsonList
-            .map((item) =>
-                AttendanceCourse.fromJson(item as Map<String, dynamic>))
-            .toList();
-      } else {
-        _attendanceCourses = [];
       }
 
       // Load Assignments
@@ -136,15 +331,183 @@ class AppDataProvider extends ChangeNotifier {
         _exams = [];
       }
 
+      // Perform KFUEIT Timetable 6:00 AM daily cutoff auto-sync check
+      await syncKfueitTimetable(forceRefresh: false);
+
       // Synchronize notifications for future loaded exams, pending assignments, and class schedules
       await NotificationService.instance.syncExamReminders(_exams);
       await NotificationService.instance.syncAssignmentReminders(_assignments);
       await NotificationService.instance.syncClassReminders(_timetableEntries);
+
+      _syncHomeWidget();
     } catch (e) {
       debugPrint('Error loading data from SharedPreferences: $e');
     } finally {
       _isLoading = false;
       notifyListeners();
+    }
+  }
+
+  // ==========================================
+  // KFUEIT TIMETABLE AUTO-SYNC & REFRESH
+  // ==========================================
+  Future<void> syncKfueitTimetable({
+    String? targetClass,
+    bool forceRefresh = false,
+  }) async {
+    _isSyncingTimetable = true;
+    _timetableSyncError = null;
+    notifyListeners();
+
+    try {
+      final service = KfueitTimetableService.instance;
+
+      String className = targetClass ?? _selectedClass;
+      if (className.trim().isEmpty) {
+        final savedClass = await service.getSavedSelectedClass();
+        if (savedClass != null && savedClass.trim().isNotEmpty) {
+          className = savedClass;
+        }
+      }
+
+      final result = await service.getTimetableForClass(
+        targetClass: className,
+        forceRefresh: forceRefresh,
+      );
+
+      _availableClasses = result.availableClasses;
+      _timetableLastSyncedAt = result.lastSyncedAt;
+
+      // Update matched canonical section name
+      if (className.isNotEmpty && result.availableClasses.isNotEmpty) {
+        final norm = className.toUpperCase().replaceAll(RegExp(r'[\s\-_]'), '');
+        final canonical = result.availableClasses.firstWhere(
+          (c) => c.toUpperCase().replaceAll(RegExp(r'[\s\-_]'), '') == norm,
+          orElse: () => '',
+        );
+        if (canonical.isNotEmpty) {
+          className = canonical;
+        }
+      }
+
+      _selectedClass = className;
+      if (className.isNotEmpty) {
+        await service.saveSelectedClass(className);
+      }
+
+      // Preserve manually added entries created via AddClassScreen
+      final manualEntries = _timetableEntries
+          .where((entry) => !entry.id.startsWith('kfueit_'))
+          .toList();
+
+      if (className.isEmpty) {
+        _timetableEntries = manualEntries;
+        _timetableSyncError =
+            result.errorMessage ?? 'Please select your class/section.';
+      } else if (result.entries.isEmpty) {
+        _timetableEntries = manualEntries;
+        _timetableSyncError =
+            result.errorMessage ?? 'No timetable entries found for "$className".';
+      } else {
+        // Filter out legacy uncoded manual entries if result.entries contains a synced entry on the same day with matching normalized course title
+        final cleanedManualEntries = manualEntries.where((manual) {
+          final normManual = _normalizeCourseTitle(manual.courseName);
+          final hasSyncedDuplicate = result.entries.any((synced) =>
+              synced.day.trim().toLowerCase() == manual.day.trim().toLowerCase() &&
+              _normalizeCourseTitle(synced.courseName) == normManual);
+          return !hasSyncedDuplicate;
+        }).toList();
+
+        _timetableEntries = [...cleanedManualEntries, ...result.entries];
+
+        // Deduplicate existing courses first
+        _deduplicateCourses();
+
+        // Check if className matches student's own home profile section before auto-registering courses
+        bool shouldRegisterCourses = false;
+        try {
+          final prefs = await SharedPreferences.getInstance();
+          final userJsonString = prefs.getString('current_user');
+          if (userJsonString != null && userJsonString.isNotEmpty) {
+            final user = UserModel.fromJson(
+              jsonDecode(userJsonString) as Map<String, dynamic>,
+            );
+            if (user.department.trim().isNotEmpty &&
+                user.semester.trim().isNotEmpty) {
+              final homeSection = '${user.department}-${user.semester}';
+              final normHome =
+                  homeSection.toUpperCase().replaceAll(RegExp(r'[\s\-_]'), '');
+              final normClass =
+                  className.toUpperCase().replaceAll(RegExp(r'[\s\-_]'), '');
+              if (normHome == normClass) {
+                shouldRegisterCourses = true;
+              }
+            }
+          }
+        } catch (e) {
+          debugPrint('Error checking home profile section for courses: $e');
+        }
+
+        if (shouldRegisterCourses) {
+          final codeRegex = RegExp(r'^[A-Za-z]+-\d+$');
+
+          for (final entry in result.entries) {
+            final parsed = _parseKfueitCourse(entry.courseName);
+            final normParsedTitle = _normalizeCourseTitle(parsed.title);
+            final isLab = RegExp(r'\blab\b', caseSensitive: false)
+                .hasMatch(parsed.title);
+            final crHours = isLab ? 1 : 3;
+
+            // Look for existing course matching normalized title
+            final existingIndex = _courses.indexWhere(
+              (c) => _normalizeCourseTitle(c.courseName) == normParsedTitle,
+            );
+
+            if (existingIndex != -1) {
+              final existing = _courses[existingIndex];
+              if (!codeRegex.hasMatch(existing.courseCode) &&
+                  codeRegex.hasMatch(parsed.code)) {
+                _courses[existingIndex] = Course(
+                  id: existing.id,
+                  courseName: parsed.title,
+                  courseCode: parsed.code,
+                  creditHours: crHours,
+                  instructor: existing.instructor,
+                );
+              }
+            } else {
+              final newCourse = Course(
+                id: DateTime.now().millisecondsSinceEpoch.toString() +
+                    parsed.title.hashCode.abs().toString(),
+                courseName: parsed.title,
+                courseCode: parsed.code,
+                creditHours: crHours,
+              );
+              _courses.add(newCourse);
+            }
+          }
+          await _saveCourses();
+          await _syncCoursesToAttendance();
+        }
+      }
+
+      await _saveTimetable();
+      await NotificationService.instance
+          .syncClassReminders(_timetableEntries);
+      _syncHomeWidget();
+    } catch (e) {
+      debugPrint('Error syncing KFUEIT timetable: $e');
+      _timetableSyncError = 'Sync error: $e';
+    } finally {
+      _isSyncingTimetable = false;
+      notifyListeners();
+    }
+  }
+
+  void setSelectedClass(String className) {
+    if (_selectedClass != className) {
+      _selectedClass = className;
+      syncKfueitTimetable(targetClass: className, forceRefresh: false);
     }
   }
 
@@ -251,6 +614,8 @@ class AppDataProvider extends ChangeNotifier {
       await prefs.remove(_coursesKey);
       await prefs.remove(_semesterSettingsKey);
 
+      await KfueitTimetableService.instance.clearAllKfueitStorage();
+
       _timetableEntries = [];
       _attendanceCourses = [];
       _assignments = [];
@@ -260,7 +625,13 @@ class AppDataProvider extends ChangeNotifier {
       _courses = [];
       _semesterSettings = null;
 
+      _selectedClass = '';
+      _availableClasses = [];
+      _timetableLastSyncedAt = null;
+      _timetableSyncError = null;
+
       await savePreviousSemesters();
+      _syncHomeWidget();
 
       notifyListeners();
     } catch (e) {
@@ -294,16 +665,20 @@ class AppDataProvider extends ChangeNotifier {
 
   void addCourse(Course course) {
     _courses.add(course);
+    _syncCoursesToAttendance();
     notifyListeners();
     _saveCourses();
+    _syncHomeWidget();
   }
 
   void updateCourse(Course updatedCourse) {
     final index = _courses.indexWhere((c) => c.id == updatedCourse.id);
     if (index != -1) {
       _courses[index] = updatedCourse;
+      _syncCoursesToAttendance();
       notifyListeners();
       _saveCourses();
+      _syncHomeWidget();
     }
   }
 
@@ -311,6 +686,7 @@ class AppDataProvider extends ChangeNotifier {
     _courses.removeWhere((c) => c.id == id);
     notifyListeners();
     _saveCourses();
+    _syncHomeWidget();
   }
 
   // ==========================================
@@ -325,9 +701,12 @@ class AppDataProvider extends ChangeNotifier {
       if (entry.courseId != null && entry.courseId == courseId) {
         return true;
       }
-      if (entry.courseId == null && targetCourse != null) {
-        return entry.courseName.trim().toLowerCase() ==
-            targetCourse.courseName.trim().toLowerCase();
+      if (targetCourse != null) {
+        final normEntry = _normalizeCourseTitle(entry.courseName);
+        final normTarget = _normalizeCourseTitle(targetCourse.courseName);
+        if (normEntry == normTarget) {
+          return true;
+        }
       }
       return false;
     }).length;
@@ -337,12 +716,14 @@ class AppDataProvider extends ChangeNotifier {
     _timetableEntries.add(entry);
     notifyListeners();
     _saveTimetable();
+    _syncHomeWidget();
   }
 
   void deleteTimetableEntry(String id) {
     _timetableEntries.removeWhere((entry) => entry.id == id);
     notifyListeners();
     _saveTimetable();
+    _syncHomeWidget();
   }
 
   // ==========================================
@@ -354,23 +735,30 @@ class AppDataProvider extends ChangeNotifier {
     _attendanceCourses.add(course);
     notifyListeners();
     _saveAttendance();
+    _syncHomeWidget();
   }
 
   void markPresent(String courseId) {
     final index = _attendanceCourses.indexWhere((c) => c.id == courseId);
     if (index != -1) {
-      _attendanceCourses[index].markPresent();
+      final course = _attendanceCourses[index];
+      if (course.totalClasses >= course.semesterTotalClasses) return;
+      course.markPresent();
       notifyListeners();
       _saveAttendance();
+      _syncHomeWidget();
     }
   }
 
   void markAbsent(String courseId) {
     final index = _attendanceCourses.indexWhere((c) => c.id == courseId);
     if (index != -1) {
-      _attendanceCourses[index].markAbsent();
+      final course = _attendanceCourses[index];
+      if (course.totalClasses >= course.semesterTotalClasses) return;
+      course.markAbsent();
       notifyListeners();
       _saveAttendance();
+      _syncHomeWidget();
     }
   }
 
@@ -380,6 +768,7 @@ class AppDataProvider extends ChangeNotifier {
       _attendanceCourses[index].resetAttendance();
       notifyListeners();
       _saveAttendance();
+      _syncHomeWidget();
     }
   }
 
@@ -387,6 +776,7 @@ class AppDataProvider extends ChangeNotifier {
     _attendanceCourses.removeWhere((c) => c.id == courseId);
     notifyListeners();
     _saveAttendance();
+    _syncHomeWidget();
   }
 
   // ==========================================
@@ -398,6 +788,8 @@ class AppDataProvider extends ChangeNotifier {
     _assignments.add(assignment);
     notifyListeners();
     _saveAssignments();
+    NotificationService.instance.syncAssignmentReminders(_assignments);
+    _syncHomeWidget();
   }
 
   void toggleAssignmentCompleted(String id, bool value) {
@@ -406,13 +798,22 @@ class AppDataProvider extends ChangeNotifier {
       _assignments[index].isCompleted = value;
       notifyListeners();
       _saveAssignments();
+      NotificationService.instance.syncAssignmentReminders(_assignments);
+      _syncHomeWidget();
     }
   }
 
   void deleteAssignment(String id) {
-    _assignments.removeWhere((a) => a.id == id);
-    notifyListeners();
-    _saveAssignments();
+    final index = _assignments.indexWhere((a) => a.id == id);
+    if (index != -1) {
+      final notifId = NotificationService.instance.getAssignmentNotificationId(id);
+      NotificationService.instance.cancelNotification(notifId);
+      _assignments.removeAt(index);
+      notifyListeners();
+      _saveAssignments();
+      NotificationService.instance.syncAssignmentReminders(_assignments);
+      _syncHomeWidget();
+    }
   }
 
   // ==========================================
@@ -450,11 +851,13 @@ class AppDataProvider extends ChangeNotifier {
     _exams.add(exam);
     notifyListeners();
     _saveExams();
+    _syncHomeWidget();
   }
 
   void deleteExam(String id) {
     _exams.removeWhere((e) => e.id == id);
     notifyListeners();
     _saveExams();
+    _syncHomeWidget();
   }
 }

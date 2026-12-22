@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:uni_partner/providers/app_data_provider.dart';
 import 'package:uni_partner/providers/auth_provider.dart';
 import 'package:uni_partner/utils/theme.dart';
 import 'package:uni_partner/widgets/neo_card.dart';
@@ -54,12 +55,21 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     });
 
     final auth = context.read<AuthProvider>();
+    final dept = _departmentController.text.trim();
+    final sem = _semesterController.text.trim();
+
     await auth.updateUserProfile(
       fullName: _fullNameController.text,
       university: _universityController.text,
-      department: _departmentController.text,
-      semester: _semesterController.text,
+      department: dept,
+      semester: sem,
     );
+
+    if (dept.isNotEmpty && sem.isNotEmpty && mounted) {
+      context
+          .read<AppDataProvider>()
+          .syncKfueitTimetable(targetClass: '$dept-$sem');
+    }
 
     if (!mounted) return;
 

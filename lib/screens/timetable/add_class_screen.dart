@@ -38,10 +38,12 @@ class _AddClassScreenState extends State<AddClassScreen> {
   }
 
   String _formatTimeForStorage(TimeOfDay time) {
-    final hourOfPeriod = time.hourOfPeriod == 0 ? 12 : time.hourOfPeriod;
-    final hourStr = hourOfPeriod.toString().padLeft(2, '0');
+    int hour = time.hour;
+    final periodStr = hour >= 12 ? 'PM' : 'AM';
+    if (hour > 12) hour -= 12;
+    if (hour == 0) hour = 12;
+    final hourStr = hour.toString().padLeft(2, '0');
     final minuteStr = time.minute.toString().padLeft(2, '0');
-    final periodStr = time.period == DayPeriod.am ? 'AM' : 'PM';
     return '$hourStr:$minuteStr $periodStr';
   }
 

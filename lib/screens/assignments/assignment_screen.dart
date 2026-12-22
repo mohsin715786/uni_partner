@@ -74,14 +74,13 @@ class _AssignmentScreenState extends State<AssignmentScreen> {
             TextButton(
               onPressed: () async {
                 final provider = context.read<AppDataProvider>();
+                final navigator = Navigator.of(dialogContext);
                 final notifId = NotificationService.instance
                     .getAssignmentNotificationId(assignment.id);
                 await NotificationService.instance.cancelNotification(notifId);
 
                 provider.deleteAssignment(assignment.id);
-                if (mounted) {
-                  Navigator.of(context).pop();
-                }
+                navigator.pop();
               },
               child: const Text(
                 'Delete',
@@ -118,6 +117,23 @@ class _AssignmentScreenState extends State<AssignmentScreen> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('Assignments'),
+        actions: [
+          IconButton(
+            tooltip: 'Trigger Test Reminder',
+            icon: const Icon(Icons.notifications_active_outlined),
+            onPressed: () async {
+              final messenger = ScaffoldMessenger.of(context);
+              await NotificationService.instance.showTestNotification();
+              messenger.showSnackBar(
+                const SnackBar(
+                  content: Text('Sample assignment notification triggered for demo!'),
+                  backgroundColor: Colors.indigo,
+                  duration: Duration(seconds: 2),
+                ),
+              );
+            },
+          ),
+        ],
       ),
       body: Column(
         children: [
@@ -347,6 +363,7 @@ class _AssignmentScreenState extends State<AssignmentScreen> {
         heroTag: 'assignment_fab',
         onPressed: () async {
           final provider = context.read<AppDataProvider>();
+          final messenger = ScaffoldMessenger.of(context);
           final newAssignment = await Navigator.push<Assignment>(
             context,
             MaterialPageRoute(
@@ -367,6 +384,15 @@ class _AssignmentScreenState extends State<AssignmentScreen> {
                 dueDate: newAssignment.dueDate,
               );
             }
+
+            final dueStr =
+                '${newAssignment.dueDate.day}/${newAssignment.dueDate.month}/${newAssignment.dueDate.year}';
+            messenger.showSnackBar(
+              SnackBar(
+                content: Text('Assignment added & reminder scheduled for $dueStr!'),
+                backgroundColor: Colors.green,
+              ),
+            );
           }
         },
         child: const Icon(Icons.add),

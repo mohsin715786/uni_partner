@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 import 'package:uni_partner/models/attendance_model.dart';
 import 'package:uni_partner/providers/app_data_provider.dart';
 import 'package:uni_partner/screens/attendance/add_attendance_course_screen.dart';
+import 'package:uni_partner/utils/theme.dart';
 
 class AttendanceScreen extends StatefulWidget {
   const AttendanceScreen({super.key});
@@ -15,15 +16,15 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
   void _showDeleteDialog(AttendanceCourse course) {
     showDialog(
       context: context,
-      builder: (BuildContext context) {
+      builder: (dialogContext) {
         return AlertDialog(
-          title: const Text('Delete Course?'),
+          title: const Text('Delete Attendance Course?'),
           content: Text(
-            'Are you sure you want to delete ${course.courseName}?',
+            'Are you sure you want to delete ${course.courseName} from attendance tracking?',
           ),
           actions: [
             TextButton(
-              onPressed: () => Navigator.pop(context),
+              onPressed: () => Navigator.pop(dialogContext),
               child: const Text('Cancel'),
             ),
             TextButton(
@@ -31,7 +32,7 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
                 context
                     .read<AppDataProvider>()
                     .deleteAttendanceCourse(course.id);
-                Navigator.pop(context);
+                Navigator.pop(dialogContext);
               },
               child: const Text(
                 'Delete',
@@ -44,34 +45,80 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
     );
   }
 
-  Widget _buildSmartMessage(AttendanceCourse course) {
+  Widget _buildAttendanceSummary(AttendanceCourse course) {
     if (course.totalClasses == 0) {
-      return const Text(
-        'No attendance recorded yet.',
-        style: TextStyle(fontSize: 13, color: Colors.grey),
-      );
-    }
-
-    if (course.attendancePercentage < AttendanceCourse.requiredAttendance) {
-      final needed = course.classesNeededToReachTarget;
-      final classText = needed == 1 ? 'class' : 'classes';
       return Text(
-        'You need to attend the next $needed $classText to reach 75%.',
+        'No lectures held yet • You can miss up to ${course.maxAllowedAbsences} of ${course.semesterTotalClasses} lectures.',
         style: const TextStyle(
           fontSize: 13,
-          color: Colors.red,
+          color: Colors.black54,
           fontWeight: FontWeight.w500,
         ),
       );
-    } else {
-      final canMiss = course.classesCanMiss;
-      final classText = canMiss == 1 ? 'class' : 'classes';
+    }
+
+    if (course.totalClasses >= course.semesterTotalClasses) {
+      final isPassing =
+          course.attendancePercentage >= AttendanceCourse.requiredAttendance;
       return Text(
-        'You can miss $canMiss $classText while staying at or above 75%.',
+        isPassing
+            ? 'All ${course.semesterTotalClasses} lectures recorded! Attendance requirement (75%) fulfilled (${course.attendancePercentage.toStringAsFixed(1)}%).'
+            : 'All ${course.semesterTotalClasses} lectures recorded. Final attendance (${course.attendancePercentage.toStringAsFixed(1)}%) is below 75%.',
+        style: TextStyle(
+          fontSize: 13,
+          color: isPassing ? Colors.green : Colors.red,
+          fontWeight: FontWeight.bold,
+        ),
+      );
+    }
+
+    if (!course.isTargetAchievable) {
+      return Text(
+        'Cannot reach 75% (${course.requiredSemesterClasses}/${course.semesterTotalClasses} required) even if you attend all ${course.remainingClasses} remaining lectures.',
+        style: const TextStyle(
+          fontSize: 13,
+          color: Colors.red,
+          fontWeight: FontWeight.bold,
+        ),
+      );
+    }
+
+    if (course.attendancePercentage >= AttendanceCourse.requiredAttendance) {
+      if (course.remainingAllowedAbsences == 0) {
+        return const Text(
+          'On track! No absences left for this semester.',
+          style: TextStyle(
+            fontSize: 13,
+            color: Colors.green,
+            fontWeight: FontWeight.w500,
+          ),
+        );
+      }
+      return Text(
+        'On track! You can miss ${course.remainingAllowedAbsences} more lecture${course.remainingAllowedAbsences == 1 ? '' : 's'} this semester.',
         style: const TextStyle(
           fontSize: 13,
           color: Colors.green,
           fontWeight: FontWeight.w500,
+        ),
+      );
+    } else {
+      if (course.remainingAllowedAbsences == 0) {
+        return Text(
+          'Low attendance! No absences left. Attend the next ${course.classesNeededToReachTarget} lecture${course.classesNeededToReachTarget == 1 ? '' : 's'} to reach 75%.',
+          style: const TextStyle(
+            fontSize: 13,
+            color: Colors.red,
+            fontWeight: FontWeight.bold,
+          ),
+        );
+      }
+      return Text(
+        'Low attendance! Attend the next ${course.classesNeededToReachTarget} lecture${course.classesNeededToReachTarget == 1 ? '' : 's'} to reach 75%.',
+        style: const TextStyle(
+          fontSize: 13,
+          color: Colors.red,
+          fontWeight: FontWeight.bold,
         ),
       );
     }
@@ -119,6 +166,7 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
               ),
             ),
           ),
+          const Divider(height: 2, thickness: 2, color: NeoTheme.stroke),
           Expanded(
             child: courses.isEmpty
                 ? const Center(
@@ -151,13 +199,15 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
                     ),
                   )
                 : ListView.builder(
-                    padding: const EdgeInsets.symmetric(horizontal: 16.0),
+                    padding: const EdgeInsets.fromLTRB(16.0, 12.0, 16.0, 88.0),
                     itemCount: courses.length,
                     itemBuilder: (context, index) {
                       final course = courses[index];
                       final percentage = course.attendancePercentage;
                       final isLow =
                           percentage < AttendanceCourse.requiredAttendance;
+                      final isMaxReached =
+                          course.totalClasses >= course.semesterTotalClasses;
 
                       return Card(
                         elevation: 2,
@@ -200,88 +250,178 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
                                       ),
                                       const PopupMenuItem(
                                         value: 'delete',
-                                        child: Text(
-                                          'Delete Course',
-                                          style: TextStyle(color: Colors.red),
-                                        ),
+                                        child: Text('Delete'),
                                       ),
                                     ],
                                   ),
                                 ],
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                '${course.creditHours} Cr. Hr${course.creditHours == 1 ? '' : 's'} • ${course.semesterTotalClasses} Lectures',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.indigo.shade700,
+                                ),
                               ),
                               const SizedBox(height: 8),
                               Row(
                                 mainAxisAlignment:
                                     MainAxisAlignment.spaceBetween,
                                 children: [
-                                  Text(
-                                    '${course.attendedClasses} / ${course.totalClasses} Classes',
-                                    style: const TextStyle(
-                                      fontSize: 14,
-                                      color: Colors.black87,
+                                  Expanded(
+                                    child: Wrap(
+                                      spacing: 12,
+                                      runSpacing: 4,
+                                      crossAxisAlignment:
+                                          WrapCrossAlignment.center,
+                                      children: [
+                                        Text(
+                                          'Attended: ${course.attendedClasses} / ${course.totalClasses} held',
+                                          style: const TextStyle(
+                                            fontSize: 14,
+                                            fontWeight: FontWeight.w500,
+                                          ),
+                                        ),
+                                        Text(
+                                          'Absences left: ${course.remainingAllowedAbsences} / ${course.maxAllowedAbsences}',
+                                          style: const TextStyle(
+                                            fontSize: 13,
+                                            color: Colors.grey,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ],
                                     ),
                                   ),
-                                  Text(
-                                    'Attendance: ${percentage.toStringAsFixed(0)}%',
-                                    style: TextStyle(
-                                      fontSize: 14,
-                                      fontWeight: FontWeight.bold,
-                                      color: isLow ? Colors.red : Colors.green,
+                                  const SizedBox(width: 8),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 4,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: isLow
+                                          ? Colors.red.shade50
+                                          : Colors.green.shade50,
+                                      borderRadius: BorderRadius.circular(12),
+                                      border: Border.all(
+                                        color: isLow
+                                            ? Colors.red.shade200
+                                            : Colors.green.shade200,
+                                      ),
+                                    ),
+                                    child: Text(
+                                      '${percentage.toStringAsFixed(1)}%',
+                                      style: TextStyle(
+                                        color: isLow
+                                            ? Colors.red.shade700
+                                            : Colors.green.shade700,
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 13,
+                                      ),
                                     ),
                                   ),
                                 ],
                               ),
-                              const SizedBox(height: 10),
-                              ClipRRect(
+                              const SizedBox(height: 12),
+                              LinearProgressIndicator(
+                                value: course.totalClasses == 0
+                                    ? 0.0
+                                    : course.attendedClasses /
+                                        course.totalClasses,
+                                backgroundColor: Colors.grey.shade200,
+                                color: isLow ? Colors.red : Colors.green,
+                                minHeight: 8,
                                 borderRadius: BorderRadius.circular(4),
-                                child: LinearProgressIndicator(
-                                  value: course.totalClasses == 0
-                                      ? 0.0
-                                      : percentage / 100.0,
-                                  minHeight: 8,
-                                  backgroundColor: Colors.grey.shade200,
-                                  color: isLow ? Colors.red : Colors.green,
-                                ),
                               ),
                               const SizedBox(height: 12),
-                              _buildSmartMessage(course),
-                              const SizedBox(height: 16),
+                              _buildAttendanceSummary(course),
+                              const SizedBox(height: 12),
+                              const Divider(height: 1),
+                              const SizedBox(height: 8),
                               Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceEvenly,
                                 children: [
-                                  Expanded(
-                                    child: ElevatedButton.icon(
-                                      onPressed: () {
+                                  OutlinedButton.icon(
+                                    onPressed: () {
+                                      if (isMaxReached) {
+                                        ScaffoldMessenger.of(context)
+                                            .clearSnackBars();
+                                        ScaffoldMessenger.of(context)
+                                            .showSnackBar(
+                                          SnackBar(
+                                            content: Text(
+                                              'All ${course.semesterTotalClasses} lectures for this semester are already recorded.',
+                                            ),
+                                            duration:
+                                                const Duration(seconds: 2),
+                                          ),
+                                        );
+                                      } else {
                                         context
                                             .read<AppDataProvider>()
                                             .markPresent(course.id);
-                                      },
-                                      icon: const Icon(Icons.check),
-                                      label: const Text('Present'),
-                                      style: ElevatedButton.styleFrom(
-                                        backgroundColor: Colors.green,
-                                        foregroundColor: Colors.white,
-                                        padding: const EdgeInsets.symmetric(
-                                          vertical: 12,
-                                        ),
+                                      }
+                                    },
+                                    icon: Icon(
+                                      Icons.check,
+                                      color: isMaxReached
+                                          ? Colors.grey
+                                          : Colors.green,
+                                      size: 18,
+                                    ),
+                                    label: const Text('Present'),
+                                    style: OutlinedButton.styleFrom(
+                                      foregroundColor: isMaxReached
+                                          ? Colors.grey
+                                          : Colors.green,
+                                      side: BorderSide(
+                                        color: isMaxReached
+                                            ? Colors.grey.shade300
+                                            : Colors.green,
                                       ),
                                     ),
                                   ),
-                                  const SizedBox(width: 12),
-                                  Expanded(
-                                    child: ElevatedButton.icon(
-                                      onPressed: () {
+                                  OutlinedButton.icon(
+                                    onPressed: () {
+                                      if (isMaxReached) {
+                                        ScaffoldMessenger.of(context)
+                                            .clearSnackBars();
+                                        ScaffoldMessenger.of(context)
+                                            .showSnackBar(
+                                          SnackBar(
+                                            content: Text(
+                                              'All ${course.semesterTotalClasses} lectures for this semester are already recorded.',
+                                            ),
+                                            duration:
+                                                const Duration(seconds: 2),
+                                          ),
+                                        );
+                                      } else {
                                         context
                                             .read<AppDataProvider>()
                                             .markAbsent(course.id);
-                                      },
-                                      icon: const Icon(Icons.close),
-                                      label: const Text('Absent'),
-                                      style: ElevatedButton.styleFrom(
-                                        backgroundColor: Colors.red,
-                                        foregroundColor: Colors.white,
-                                        padding: const EdgeInsets.symmetric(
-                                          vertical: 12,
-                                        ),
+                                      }
+                                    },
+                                    icon: Icon(
+                                      Icons.close,
+                                      color: isMaxReached
+                                          ? Colors.grey
+                                          : Colors.red,
+                                      size: 18,
+                                    ),
+                                    label: const Text('Absent'),
+                                    style: OutlinedButton.styleFrom(
+                                      foregroundColor: isMaxReached
+                                          ? Colors.grey
+                                          : Colors.red,
+                                      side: BorderSide(
+                                        color: isMaxReached
+                                            ? Colors.grey.shade300
+                                            : Colors.red,
                                       ),
                                     ),
                                   ),
@@ -297,18 +437,18 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
         ],
       ),
       floatingActionButton: FloatingActionButton(
-        heroTag: 'attendance_fab',
         onPressed: () async {
-          final provider = context.read<AppDataProvider>();
-          final newCourse = await Navigator.push<AttendanceCourse>(
+          final newAttendance = await Navigator.push<AttendanceCourse>(
             context,
             MaterialPageRoute(
               builder: (context) => const AddAttendanceCourseScreen(),
             ),
           );
 
-          if (newCourse != null) {
-            provider.addAttendanceCourse(newCourse);
+          if (newAttendance != null && context.mounted) {
+            context
+                .read<AppDataProvider>()
+                .addAttendanceCourse(newAttendance);
           }
         },
         backgroundColor: Colors.indigo,

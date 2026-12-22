@@ -2,31 +2,16 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:uni_partner/models/assignment_model.dart';
 import 'package:uni_partner/models/attendance_model.dart';
-import 'package:uni_partner/models/semester_model.dart';
 import 'package:uni_partner/models/timetable_model.dart';
 import 'package:uni_partner/providers/app_data_provider.dart';
 import 'package:uni_partner/providers/auth_provider.dart';
 import 'package:uni_partner/screens/profile/profile_screen.dart';
-import 'package:uni_partner/utils/gpa_calculator.dart';
+import 'package:uni_partner/utils/theme.dart';
 import 'package:uni_partner/widgets/dashboard_card.dart';
+import 'package:uni_partner/widgets/neo_card.dart';
 
 class DashboardScreen extends StatelessWidget {
   const DashboardScreen({super.key});
-
-  final List<String> _months = const [
-    'January',
-    'February',
-    'March',
-    'April',
-    'May',
-    'June',
-    'July',
-    'August',
-    'September',
-    'October',
-    'November',
-    'December',
-  ];
 
   // ==========================================
   // NEXT CLASS CALCULATION HELPERS
@@ -60,7 +45,6 @@ class DashboardScreen extends StatelessWidget {
       final parts = cleanStr.split(RegExp(r'\s+'));
 
       if (parts.length == 2) {
-        // 12-hour format with AM/PM e.g. "09:00 AM" or "2:30 PM"
         final timeParts = parts[0].split(':');
         if (timeParts.length != 2) return null;
 
@@ -82,7 +66,6 @@ class DashboardScreen extends StatelessWidget {
 
         return TimeOfDay(hour: hour, minute: minute);
       } else if (parts.length == 1) {
-        // 24-hour format e.g. "14:30" or "09:00" or "00:10"
         final timeParts = parts[0].split(':');
         if (timeParts.length != 2) return null;
 
@@ -124,28 +107,27 @@ class DashboardScreen extends StatelessWidget {
       }
     }
 
-    final targetDate = now.add(Duration(days: daysAhead));
     return DateTime(
-      targetDate.year,
-      targetDate.month,
-      targetDate.day,
+      now.year,
+      now.month,
+      now.day + daysAhead,
       startTod.hour,
       startTod.minute,
     );
   }
 
-  _NextClassInfo? _getNextClassInfo(List<TimetableEntry> entries) {
+  _NextClassInfo? _calculateNextUpcomingClass(
+      List<TimetableEntry> entries, DateTime now) {
     if (entries.isEmpty) return null;
 
-    final now = DateTime.now();
     _NextClassInfo? nextInfo;
 
     for (final entry in entries) {
-      final classTime = _getNextOccurrence(entry, now);
-      if (classTime == null) continue;
+      final occ = _getNextOccurrence(entry, now);
+      if (occ == null) continue;
 
-      if (nextInfo == null || classTime.isBefore(nextInfo.classDateTime)) {
-        nextInfo = _NextClassInfo(entry: entry, classDateTime: classTime);
+      if (nextInfo == null || occ.isBefore(nextInfo.classDateTime)) {
+        nextInfo = _NextClassInfo(entry: entry, classDateTime: occ);
       }
     }
 
@@ -154,268 +136,53 @@ class DashboardScreen extends StatelessWidget {
 
   String _getTimeUntilClass(DateTime classDateTime) {
     final now = DateTime.now();
-    final difference = classDateTime.difference(now);
+    final diff = classDateTime.difference(now);
 
-    if (difference.inMinutes <= 0) {
-      return 'Starting now';
-    } else if (difference.inMinutes < 60) {
-      final mins = difference.inMinutes;
-      return 'Starts in $mins ${mins == 1 ? 'minute' : 'minutes'}';
-    } else if (difference.inHours < 24 && classDateTime.day == now.day) {
-      final hours = difference.inHours;
-      return 'Starts in $hours ${hours == 1 ? 'hour' : 'hours'}';
-    } else if (classDateTime.day == now.day + 1 ||
-        (difference.inHours >= 12 && difference.inHours < 36)) {
-      return 'Tomorrow';
+    if (diff.isNegative) return 'Starting now';
+
+    if (diff.inHours < 1) {
+      final mins = diff.inMinutes;
+      return 'In $mins ${mins == 1 ? 'min' : 'mins'}';
+    } else if (diff.inHours < 24) {
+      final hours = diff.inHours;
+      return 'In $hours ${hours == 1 ? 'hour' : 'hours'}';
     } else {
-      final days = (difference.inHours / 24).ceil();
+      final days = diff.inDays;
+      if (days == 1) return 'Tomorrow';
       return 'In $days days';
     }
   }
 
-  // ==========================================
-  // DAILY SMART BRIEFING GENERATOR LOGIC
-  // ==========================================
-  List<_BriefingItem> _buildDailyBriefing(AppDataProvider appData) {
-    final List<_BriefingItem> items = [];
+  String _getExamCountdownSummary(DateTime examDateTime) {
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
+    final examDay =
+        DateTime(examDateTime.year, examDateTime.month, examDateTime.day);
 
-    // 1. OVERDUE & TODAY/TOMORROW ASSIGNMENTS
-    final pendingAssignments =
-        appData.assignments.where((a) => !a.isCompleted).toList();
-
-    int overdueCount = 0;
-    int dueTodayCount = 0;
-    Assignment? firstDueTomorrow;
-
-    for (final assignment in pendingAssignments) {
-      final due = DateTime(
-        assignment.dueDate.year,
-        assignment.dueDate.month,
-        assignment.dueDate.day,
-      );
-
-      if (due.isBefore(today)) {
-        overdueCount++;
-      } else if (due.isAtSameMomentAs(today)) {
-        dueTodayCount++;
-      } else if (due.isAtSameMomentAs(today.add(const Duration(days: 1)))) {
-        firstDueTomorrow ??= assignment;
-      }
-    }
-
-    if (overdueCount > 0) {
-      items.add(
-        _BriefingItem(
-          icon: Icons.error_outline,
-          message:
-              '$overdueCount ${overdueCount == 1 ? "assignment is" : "assignments are"} overdue.',
-          color: Colors.red,
-          priority: 1,
-        ),
-      );
-    }
-
-    if (dueTodayCount > 0) {
-      items.add(
-        _BriefingItem(
-          icon: Icons.assignment_late_outlined,
-          message:
-              '$dueTodayCount ${dueTodayCount == 1 ? "assignment is" : "assignments are"} due today.',
-          color: Colors.orange.shade900,
-          priority: 3,
-        ),
-      );
-    }
-
-    if (firstDueTomorrow != null) {
-      items.add(
-        _BriefingItem(
-          icon: Icons.assignment_outlined,
-          message: '"${firstDueTomorrow.title}" is due tomorrow.',
-          color: Colors.amber.shade800,
-          priority: 6,
-        ),
-      );
-    }
-
-    // 2. EXAMS (Today, Tomorrow, or Within 7 Days)
-    final futureExams = appData.exams.where((e) => !e.isPast).toList();
-    futureExams.sort((a, b) => a.examDateTime.compareTo(b.examDateTime));
-
-    if (futureExams.isNotEmpty) {
-      final nextExam = futureExams.first;
-      final examDay = DateTime(
-        nextExam.examDateTime.year,
-        nextExam.examDateTime.month,
-        nextExam.examDateTime.day,
-      );
-
-      final diffDays = examDay.difference(today).inDays;
-
-      if (diffDays == 0) {
-        items.add(
-          _BriefingItem(
-            icon: Icons.event_note,
-            message: '"${nextExam.courseName}" exam is today!',
-            color: Colors.red,
-            priority: 2,
-          ),
-        );
-      } else if (diffDays == 1) {
-        items.add(
-          _BriefingItem(
-            icon: Icons.event_note,
-            message: '"${nextExam.courseName}" exam is tomorrow.',
-            color: Colors.deepOrange,
-            priority: 5,
-          ),
-        );
-      } else if (diffDays > 1 && diffDays <= 7) {
-        items.add(
-          _BriefingItem(
-            icon: Icons.event_note,
-            message: '"${nextExam.courseName}" exam is in $diffDays days.',
-            color: Colors.orange.shade800,
-            priority: 5,
-          ),
-        );
-      }
-    }
-
-    // 3. LOW ATTENDANCE WARNING
-    final lowAttendanceCourses = appData.attendanceCourses
-        .where((c) =>
-            c.totalClasses > 0 &&
-            c.attendancePercentage < AttendanceCourse.requiredAttendance)
-        .toList();
-
-    lowAttendanceCourses.sort(
-      (a, b) => a.attendancePercentage.compareTo(b.attendancePercentage),
-    );
-
-    if (lowAttendanceCourses.isNotEmpty) {
-      final lowest = lowAttendanceCourses.first;
-      final pct = lowest.attendancePercentage.toStringAsFixed(0);
-      final needed = lowest.classesNeededToReachTarget;
-
-      String attendanceMsg = '${lowest.courseName} attendance is $pct%.';
-      if (needed > 0) {
-        attendanceMsg +=
-            ' Attend the next $needed ${needed == 1 ? "class" : "classes"} to reach 75%.';
-      }
-
-      items.add(
-        _BriefingItem(
-          icon: Icons.warning_amber_rounded,
-          message: attendanceMsg,
-          color: Colors.amber.shade900,
-          priority: 4,
-        ),
-      );
-    }
-
-    // 4. TODAY'S CLASSES & NEXT CLASS
-    final todayClasses = appData.timetableEntries
-        .where((entry) => _weekdayToInt(entry.day) == now.weekday)
-        .toList();
-
-    if (todayClasses.isNotEmpty) {
-      items.add(
-        _BriefingItem(
-          icon: Icons.calendar_today_outlined,
-          message:
-              'You have ${todayClasses.length} ${todayClasses.length == 1 ? "class" : "classes"} scheduled today.',
-          color: Colors.indigo,
-          priority: 7,
-        ),
-      );
-    }
-
-    // Sort items by priority ascending
-    items.sort((a, b) => a.priority.compareTo(b.priority));
-
-    // Fallback if no urgent or scheduled items exist
-    if (items.isEmpty) {
-      items.add(
-        const _BriefingItem(
-          icon: Icons.check_circle_outline,
-          message: "You're all caught up! No urgent academic tasks today.",
-          color: Colors.green,
-          priority: 8,
-        ),
-      );
-    }
-
-    // Limit briefing display to top 4 items
-    return items.take(4).toList();
-  }
-
-  // ==========================================
-  // ASSIGNMENT HELPERS
-  // ==========================================
-  String _getDueMessage(Assignment assignment) {
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-    final dueDay = DateTime(
-      assignment.dueDate.year,
-      assignment.dueDate.month,
-      assignment.dueDate.day,
-    );
-
-    final differenceInDays = dueDay.difference(today).inDays;
+    final differenceInDays = examDay.difference(today).inDays;
 
     if (differenceInDays == 0) {
-      return 'Due Today';
+      return 'Today!';
     } else if (differenceInDays == 1) {
-      return 'Due Tomorrow';
-    } else if (differenceInDays > 1) {
-      return 'Due in $differenceInDays Days';
+      return 'Tomorrow';
+    } else if (differenceInDays < 14) {
+      return 'In $differenceInDays Days';
     } else {
-      return 'Overdue';
+      final weeks = (differenceInDays / 7).round();
+      return 'In $weeks Weeks';
     }
   }
 
-  Color _getPriorityColor(String priority) {
-    switch (priority) {
-      case 'High':
-        return Colors.red;
-      case 'Medium':
-        return Colors.orange;
-      case 'Low':
-        return Colors.green;
-      default:
-        return Colors.blue;
-    }
-  }
-
-  // ==========================================
-  // EXAM FORMATTING HELPERS
-  // ==========================================
-  String _formatExamDate(DateTime dt) {
-    final monthStr = _months[dt.month - 1];
-    return '$monthStr ${dt.day}, ${dt.year}';
-  }
-
-  String _formatExamTime(DateTime dt) {
-    final hour = dt.hour == 0 ? 12 : (dt.hour > 12 ? dt.hour - 12 : dt.hour);
-    final period = dt.hour >= 12 ? 'PM' : 'AM';
-    final minuteStr = dt.minute.toString().padLeft(2, '0');
-    final hourStr = hour.toString().padLeft(2, '0');
-    return '$hourStr:$minuteStr $period';
-  }
-
-  String _getExamCountdownSummary(DateTime dt) {
+  String _getDueBadgeText(Assignment a) {
+    if (a.isCompleted) return 'Completed';
+    if (a.isOverdue) return 'Overdue';
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
-    final examDay = DateTime(dt.year, dt.month, dt.day);
-    final diffDays = examDay.difference(today).inDays;
-
-    if (diffDays == 0) return 'Today';
-    if (diffDays == 1) return 'Tomorrow';
-    if (diffDays > 1) return '$diffDays Days';
-    return 'Past';
+    final dueDay = DateTime(a.dueDate.year, a.dueDate.month, a.dueDate.day);
+    final diff = dueDay.difference(today).inDays;
+    if (diff == 0) return 'Due Today';
+    if (diff == 1) return 'Due Tomorrow';
+    return 'In $diff Days';
   }
 
   @override
@@ -423,87 +190,166 @@ class DashboardScreen extends StatelessWidget {
     final appData = context.watch<AppDataProvider>();
     final auth = context.watch<AuthProvider>();
 
-    final fullName = auth.currentUser?.fullName.trim();
-    final firstName = (fullName != null && fullName.isNotEmpty)
-        ? fullName.split(' ').first
-        : 'Student';
+    final user = auth.currentUser;
+    final userName = user?.fullName.split(' ').first ?? 'Student';
 
-    if (appData.isLoading) {
-      return Scaffold(
-        appBar: AppBar(
-          title: const Text('Dashboard'),
-        ),
-        body: const Center(
-          child: CircularProgressIndicator(),
+    final now = DateTime.now();
+
+    // 1. Next Upcoming Class
+    final nextClassInfo =
+        _calculateNextUpcomingClass(appData.timetableEntries, now);
+
+    // 2. Pending Assignments
+    final pendingAssignments =
+        appData.assignments.where((a) => !a.isCompleted).toList();
+    final sortedPending = [...pendingAssignments]
+      ..sort((a, b) => a.dueDate.compareTo(b.dueDate));
+
+    // 3. Next Upcoming Exam
+    final nextExam = appData.nextUpcomingExam;
+
+    // 4. Overall Attendance
+    double overallAttendance = 0.0;
+    if (appData.attendanceCourses.isNotEmpty) {
+      double totalPercentage = 0.0;
+      for (final course in appData.attendanceCourses) {
+        totalPercentage += course.attendancePercentage;
+      }
+      overallAttendance = totalPercentage / appData.attendanceCourses.length;
+    }
+
+    // 5. Attendance Alerts
+    final lowAttendanceCourses = appData.attendanceCourses
+        .where((c) =>
+            c.totalClasses > 0 &&
+            c.attendancePercentage <
+                AttendanceCourse.requiredAttendance)
+        .toList();
+
+    AttendanceCourse? lowestCourse;
+    if (lowAttendanceCourses.isNotEmpty) {
+      lowAttendanceCourses.sort(
+        (a, b) => a.attendancePercentage.compareTo(b.attendancePercentage),
+      );
+      lowestCourse = lowAttendanceCourses.first;
+    }
+
+    // 6. Dynamic Daily Briefing Rule Engine Items
+    final List<_BriefingItem> briefingItems = [];
+
+    final overdueAssignments =
+        appData.assignments.where((a) => a.isOverdue).toList();
+    if (overdueAssignments.isNotEmpty) {
+      briefingItems.add(
+        _BriefingItem(
+          icon: Icons.warning_amber_rounded,
+          color: Colors.red,
+          message:
+              'You have ${overdueAssignments.length} overdue ${overdueAssignments.length == 1 ? 'assignment' : 'assignments'}!',
         ),
       );
     }
 
-    // Generate Smart Daily Briefing
-    final briefingItems = _buildDailyBriefing(appData);
+    if (nextExam != null) {
+      final examDay = DateTime(
+        nextExam.examDateTime.year,
+        nextExam.examDateTime.month,
+        nextExam.examDateTime.day,
+      );
+      final today = DateTime(now.year, now.month, now.day);
+      final diff = examDay.difference(today).inDays;
 
-    final pendingAssignments = appData.assignments
-        .where(
-          (assignment) =>
-              !assignment.isCompleted && !assignment.isOverdue,
-        )
-        .toList();
-
-    final sortedPending = [...pendingAssignments];
-    sortedPending.sort((a, b) => a.dueDate.compareTo(b.dueDate));
-
-    int totalAttended = 0;
-    int totalClasses = 0;
-    for (final course in appData.attendanceCourses) {
-      totalAttended += course.attendedClasses;
-      totalClasses += course.totalClasses;
+      if (diff == 0) {
+        briefingItems.add(
+          _BriefingItem(
+            icon: Icons.event_available,
+            color: Colors.red,
+            message:
+                'Exam Today: ${nextExam.courseName} (${nextExam.examTitle}) in Room ${nextExam.room}!',
+          ),
+        );
+      } else if (diff > 0 && diff <= 7) {
+        briefingItems.add(
+          _BriefingItem(
+            icon: Icons.event_note,
+            color: Colors.orange.shade800,
+            message:
+                'Upcoming Exam: ${nextExam.courseName} in $diff ${diff == 1 ? 'day' : 'days'}.',
+          ),
+        );
+      }
     }
 
-    final double overallAttendance =
-        totalClasses == 0 ? 0.0 : (totalAttended / totalClasses) * 100.0;
+    final dueTodayAssignments = appData.assignments.where((a) {
+      if (a.isCompleted || a.isOverdue) return false;
+      final dueDay = DateTime(a.dueDate.year, a.dueDate.month, a.dueDate.day);
+      final today = DateTime(now.year, now.month, now.day);
+      return dueDay.isAtSameMomentAs(today);
+    }).toList();
 
-    final lowAttendanceCourses = appData.attendanceCourses
-        .where((c) =>
-            c.totalClasses > 0 &&
-            c.attendancePercentage < AttendanceCourse.requiredAttendance)
-        .toList();
+    if (dueTodayAssignments.isNotEmpty) {
+      briefingItems.add(
+        _BriefingItem(
+          icon: Icons.assignment_late,
+          color: Colors.orange.shade900,
+          message:
+              '${dueTodayAssignments.length} ${dueTodayAssignments.length == 1 ? 'assignment' : 'assignments'} due today.',
+        ),
+      );
+    }
 
-    lowAttendanceCourses.sort(
-      (a, b) => a.attendancePercentage.compareTo(b.attendancePercentage),
-    );
+    if (lowestCourse != null) {
+      briefingItems.add(
+        _BriefingItem(
+          icon: Icons.fact_check,
+          color: Colors.amber.shade900,
+          message:
+              'Low attendance in ${lowestCourse.courseName} (${lowestCourse.attendancePercentage.toStringAsFixed(0)}%). Attend next ${lowestCourse.classesNeededToReachTarget} ${lowestCourse.classesNeededToReachTarget == 1 ? 'class' : 'classes'} to reach 75%.',
+        ),
+      );
+    }
 
-    final lowestCourse =
-        lowAttendanceCourses.isNotEmpty ? lowAttendanceCourses.first : null;
+    if (nextClassInfo != null) {
+      final classDay = DateTime(
+        nextClassInfo.classDateTime.year,
+        nextClassInfo.classDateTime.month,
+        nextClassInfo.classDateTime.day,
+      );
+      final today = DateTime(now.year, now.month, now.day);
 
-    final currentGpa =
-        GpaCalculator.calculateGpa(appData.currentSemesterCourses);
+      if (classDay.isAtSameMomentAs(today)) {
+        briefingItems.add(
+          _BriefingItem(
+            icon: Icons.schedule,
+            color: Colors.indigo,
+            message:
+                'Next Class Today: ${nextClassInfo.entry.courseName} at ${nextClassInfo.entry.startTime} (${nextClassInfo.entry.room}).',
+          ),
+        );
+      }
+    }
 
-    final allSemesters = [
-      ...appData.previousSemesters,
-      SemesterResult(
-        id: 'current',
-        semesterName: 'Current Semester',
-        courses: appData.currentSemesterCourses,
-      ),
-    ];
-
-    final cgpa = GpaCalculator.calculateCgpa(allSemesters);
-
-    final nextClassInfo = _getNextClassInfo(appData.timetableEntries);
-    final nextExam = appData.nextUpcomingExam;
+    if (briefingItems.isEmpty) {
+      briefingItems.add(
+        const _BriefingItem(
+          icon: Icons.check_circle_outline,
+          color: Colors.green,
+          message: "You're all caught up! No urgent academic tasks today.",
+        ),
+      );
+    }
 
     return Scaffold(
       appBar: AppBar(
         title: const Text('Dashboard'),
         actions: [
           IconButton(
-            icon: const Icon(Icons.account_circle_outlined),
-            tooltip: 'Student Profile',
+            icon: const Icon(Icons.account_circle_outlined, size: 28),
             onPressed: () {
               Navigator.push(
                 context,
                 MaterialPageRoute(
-                  builder: (_) => const ProfileScreen(),
+                  builder: (context) => const ProfileScreen(),
                 ),
               );
             },
@@ -511,17 +357,23 @@ class DashboardScreen extends StatelessWidget {
         ],
       ),
       body: SingleChildScrollView(
-        padding: const EdgeInsets.all(16.0),
+        padding: const EdgeInsets.fromLTRB(16.0, 16.0, 16.0, 24.0),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Welcome Header
-            Text(
-              'Good Morning, $firstName 👋',
-              style: const TextStyle(
-                fontSize: 22,
-                fontWeight: FontWeight.bold,
-              ),
+            // GREETING HEADER
+            Row(
+              children: [
+                Text(
+                  'Good Morning, $userName',
+                  style: const TextStyle(
+                    fontSize: 22,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                const Text('👋', style: TextStyle(fontSize: 22)),
+              ],
             ),
             const SizedBox(height: 4),
             Text(
@@ -533,13 +385,12 @@ class DashboardScreen extends StatelessWidget {
             ),
             const SizedBox(height: 16),
 
-            // DAILY SMART BRIEFING CARD
+            // DAILY BRIEFING CARD
             Card(
               elevation: 2,
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(16),
               ),
-              color: Colors.white,
               child: Padding(
                 padding: const EdgeInsets.all(16.0),
                 child: Column(
@@ -668,6 +519,8 @@ class DashboardScreen extends StatelessWidget {
                       nextClassInfo == null
                           ? 'No upcoming classes'
                           : nextClassInfo.entry.courseName,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
                         fontSize: 20,
                         fontWeight: FontWeight.bold,
@@ -697,11 +550,15 @@ class DashboardScreen extends StatelessWidget {
                             color: Colors.grey,
                           ),
                           const SizedBox(width: 6),
-                          Text(
-                            'Room: ${nextClassInfo.entry.room}',
-                            style: const TextStyle(
-                              fontSize: 14,
-                              color: Colors.black87,
+                          Expanded(
+                            child: Text(
+                              'Room: ${nextClassInfo.entry.room}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 14,
+                                color: Colors.black87,
+                              ),
                             ),
                           ),
                         ],
@@ -720,52 +577,242 @@ class DashboardScreen extends StatelessWidget {
             ),
             const SizedBox(height: 20),
 
-            // ACADEMIC SUMMARY CARDS (2-Column Grid)
-            GridView.count(
-              crossAxisCount: 2,
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              mainAxisSpacing: 12,
-              crossAxisSpacing: 12,
-              childAspectRatio: 1.25,
-              children: [
-                DashboardCard(
-                  title: 'Attendance',
-                  value: '${overallAttendance.toStringAsFixed(0)}%',
-                  subtitle: appData.attendanceCourses.isEmpty
-                      ? 'No data'
-                      : '${appData.attendanceCourses.length} Courses',
-                  icon: Icons.fact_check,
-                  color: Colors.orange,
-                ),
-                DashboardCard(
-                  title: 'Assignments',
-                  value: '${pendingAssignments.length} Pending',
-                  subtitle: sortedPending.isNotEmpty
-                      ? 'Next: ${sortedPending.first.title}'
-                      : 'No pending',
-                  icon: Icons.assignment,
-                  color: Colors.blue,
-                ),
-                DashboardCard(
-                  title: 'Upcoming Exam',
-                  value: nextExam == null
-                      ? 'No Exam'
-                      : _getExamCountdownSummary(nextExam.examDateTime),
-                  subtitle: nextExam == null
-                      ? 'None scheduled'
-                      : nextExam.courseName,
-                  icon: Icons.event_note,
-                  color: Colors.red,
-                ),
-                DashboardCard(
-                  title: 'Current GPA',
-                  value: currentGpa.toStringAsFixed(2),
-                  subtitle: 'CGPA: ${cgpa.toStringAsFixed(2)}',
-                  icon: Icons.school,
-                  color: Colors.green,
-                ),
-              ],
+            // ACADEMIC SUMMARY CARDS (Balanced 2-Row Layout)
+            IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(
+                    child: DashboardCard(
+                      title: 'Attendance',
+                      value: '${overallAttendance.toStringAsFixed(0)}%',
+                      subtitle: appData.attendanceCourses.isEmpty
+                          ? 'No data'
+                          : '${appData.attendanceCourses.length} Courses',
+                      icon: Icons.fact_check,
+                      color: Colors.orange,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: DashboardCard(
+                      title: 'Assignments',
+                      value: '${pendingAssignments.length} Pending',
+                      subtitle: sortedPending.isNotEmpty
+                          ? 'Next: ${sortedPending.first.title}'
+                          : 'No pending',
+                      icon: Icons.assignment,
+                      color: Colors.blue,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+            NeoCard(
+              child: Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: NeoTheme.pink,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: NeoTheme.stroke, width: 1.5),
+                    ),
+                    child: const Icon(
+                      Icons.event_note,
+                      size: 22,
+                      color: NeoTheme.stroke,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Upcoming Exam',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.black54,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          nextExam == null
+                              ? 'None scheduled'
+                              : '${nextExam.courseName} - ${nextExam.examTitle}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w900,
+                            color: NeoTheme.stroke,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: nextExam == null ? NeoTheme.mint : NeoTheme.yellow,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: NeoTheme.stroke, width: 1.5),
+                    ),
+                    child: Text(
+                      nextExam == null
+                          ? 'No Exam'
+                          : _getExamCountdownSummary(nextExam.examDateTime),
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w900,
+                        color: NeoTheme.stroke,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 20),
+
+            // UPCOMING ASSIGNMENTS REMINDERS SECTION
+            NeoCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Row(
+                        children: [
+                          Icon(Icons.assignment_outlined,
+                              color: NeoTheme.stroke, size: 20),
+                          SizedBox(width: 8),
+                          Text(
+                            'Upcoming Assignments',
+                            style: TextStyle(
+                              fontSize: 17,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                        ],
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: NeoTheme.yellow,
+                          borderRadius: BorderRadius.circular(10),
+                          border:
+                              Border.all(color: NeoTheme.stroke, width: 1.5),
+                        ),
+                        child: Text(
+                          '${sortedPending.length} Pending',
+                          style: const TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  const Divider(height: 1, thickness: 1.5, color: NeoTheme.stroke),
+                  const SizedBox(height: 12),
+                  if (sortedPending.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 12.0),
+                      child: Center(
+                        child: Text(
+                          "No pending assignments — you're all caught up!",
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.black54,
+                          ),
+                        ),
+                      ),
+                    )
+                  else
+                    ...sortedPending.take(3).map((assignment) {
+                      final badgeText = _getDueBadgeText(assignment);
+                      final isOverdue = assignment.isOverdue;
+                      final isToday = badgeText == 'Due Today';
+
+                      Color badgeBg = NeoTheme.blue;
+                      if (isOverdue) badgeBg = NeoTheme.pink;
+                      if (isToday) badgeBg = NeoTheme.orange;
+
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 10.0),
+                        child: Row(
+                          children: [
+                            Checkbox(
+                              value: assignment.isCompleted,
+                              activeColor: NeoTheme.mint,
+                              checkColor: NeoTheme.stroke,
+                              onChanged: (val) {
+                                if (val != null) {
+                                  appData.toggleAssignmentCompleted(
+                                      assignment.id, val);
+                                }
+                              },
+                            ),
+                            const SizedBox(width: 4),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    assignment.title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.w900,
+                                    ),
+                                  ),
+                                  Text(
+                                    assignment.courseName,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      color: Colors.black87,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 8, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: badgeBg,
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(
+                                    color: NeoTheme.stroke, width: 1.5),
+                              ),
+                              child: Text(
+                                badgeText,
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.bold,
+                                  color: NeoTheme.stroke,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    }),
+                ],
+              ),
             ),
             const SizedBox(height: 16),
 
@@ -815,224 +862,7 @@ class DashboardScreen extends StatelessWidget {
                     ],
                   ),
                 ),
-              )
-            else
-              Card(
-                elevation: 0,
-                color: Colors.green.shade50,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  side: BorderSide(color: Colors.green.shade200),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.all(14.0),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Icon(
-                        Icons.check_circle_outline,
-                        color: Colors.green.shade800,
-                        size: 28,
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Attendance On Track',
-                              style: TextStyle(
-                                fontSize: 15,
-                                fontWeight: FontWeight.bold,
-                                color: Colors.green.shade800,
-                              ),
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              'Your attendance is currently on track across all courses.',
-                              style: TextStyle(
-                                fontSize: 13,
-                                color: Colors.green.shade800,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
               ),
-            const SizedBox(height: 24),
-
-            // UPCOMING ASSIGNMENTS SECTION
-            const Text(
-              'Upcoming Assignments',
-              style: TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-            const SizedBox(height: 10),
-            if (sortedPending.isEmpty)
-              Card(
-                elevation: 1,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: const Padding(
-                  padding: EdgeInsets.all(16.0),
-                  child: Center(
-                    child: Text(
-                      'No pending assignments.',
-                      style: TextStyle(color: Colors.grey),
-                    ),
-                  ),
-                ),
-              )
-            else
-              ...sortedPending.take(2).map((assignment) {
-                final priorityColor =
-                    _getPriorityColor(assignment.priority);
-                final dueMessage = _getDueMessage(assignment);
-
-                return Card(
-                  elevation: 1,
-                  margin: const EdgeInsets.only(bottom: 8.0),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: ListTile(
-                    leading: const CircleAvatar(
-                      backgroundColor: Colors.blueAccent,
-                      child:
-                          Icon(Icons.assignment_outlined, color: Colors.white),
-                    ),
-                    title: Text(
-                      assignment.title,
-                      style: const TextStyle(fontWeight: FontWeight.w600),
-                    ),
-                    subtitle: Text(
-                        '${assignment.courseName} • $dueMessage'),
-                    trailing: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: priorityColor.withValues(alpha: 0.15),
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Text(
-                        assignment.priority,
-                        style: TextStyle(
-                          color: priorityColor,
-                          fontSize: 12,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                    ),
-                  ),
-                );
-              }),
-            const SizedBox(height: 24),
-
-            // REAL UPCOMING EXAM SECTION
-            const Text(
-              'Upcoming Exam',
-              style: TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-            const SizedBox(height: 10),
-            if (nextExam == null)
-              Card(
-                elevation: 1,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: const Padding(
-                  padding: EdgeInsets.all(16.0),
-                  child: Center(
-                    child: Text(
-                      'No upcoming exams scheduled.',
-                      style: TextStyle(color: Colors.grey),
-                    ),
-                  ),
-                ),
-              )
-            else
-              Card(
-                elevation: 1,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.all(16.0),
-                  child: Row(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: Colors.red.shade50,
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: Icon(
-                          Icons.event_note,
-                          color: Colors.red.shade700,
-                          size: 30,
-                        ),
-                      ),
-                      const SizedBox(width: 16),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              nextExam.courseName,
-                              style: const TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              nextExam.examTitle,
-                              style: TextStyle(
-                                fontSize: 13,
-                                color: Colors.grey[600],
-                              ),
-                            ),
-                            const SizedBox(height: 6),
-                            Row(
-                              children: [
-                                const Icon(Icons.calendar_today,
-                                    size: 14, color: Colors.grey),
-                                const SizedBox(width: 4),
-                                Text(
-                                  _formatExamDate(nextExam.examDateTime),
-                                  style: const TextStyle(
-                                      fontSize: 12, color: Colors.black87),
-                                ),
-                                const SizedBox(width: 12),
-                                const Icon(Icons.access_time,
-                                    size: 14, color: Colors.grey),
-                                const SizedBox(width: 4),
-                                Text(
-                                  _formatExamTime(nextExam.examDateTime),
-                                  style: const TextStyle(
-                                      fontSize: 12, color: Colors.black87),
-                                ),
-                              ],
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            const SizedBox(height: 16),
           ],
         ),
       ),
@@ -1040,23 +870,24 @@ class DashboardScreen extends StatelessWidget {
   }
 }
 
+class _BriefingItem {
+  final IconData icon;
+  final Color color;
+  final String message;
+
+  const _BriefingItem({
+    required this.icon,
+    required this.color,
+    required this.message,
+  });
+}
+
 class _NextClassInfo {
   final TimetableEntry entry;
   final DateTime classDateTime;
 
-  _NextClassInfo({required this.entry, required this.classDateTime});
-}
-
-class _BriefingItem {
-  final IconData icon;
-  final String message;
-  final Color color;
-  final int priority;
-
-  const _BriefingItem({
-    required this.icon,
-    required this.message,
-    required this.color,
-    required this.priority,
+  _NextClassInfo({
+    required this.entry,
+    required this.classDateTime,
   });
 }

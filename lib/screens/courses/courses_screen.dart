@@ -82,7 +82,7 @@ class _CoursesScreenState extends State<CoursesScreen> {
               ),
             )
           : ListView.builder(
-              padding: const EdgeInsets.all(16.0),
+              padding: const EdgeInsets.fromLTRB(16.0, 16.0, 16.0, 88.0),
               itemCount: coursesList.length,
               itemBuilder: (context, index) {
                 final course = coursesList[index];

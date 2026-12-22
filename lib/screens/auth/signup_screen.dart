@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:uni_partner/providers/app_data_provider.dart';
 import 'package:uni_partner/providers/auth_provider.dart';
+import 'package:uni_partner/services/kfueit_timetable_service.dart';
 
 class SignupScreen extends StatefulWidget {
   const SignupScreen({super.key});
@@ -53,6 +55,20 @@ class _SignupScreenState extends State<SignupScreen> {
       semester: _semesterController.text.trim(),
       password: _passwordController.text,
     );
+
+    if (success) {
+      final dept = _departmentController.text.trim();
+      final sem = _semesterController.text.trim();
+      if (dept.isNotEmpty && sem.isNotEmpty) {
+        final combinedClass = '$dept-$sem';
+        await KfueitTimetableService.instance.saveSelectedClass(combinedClass);
+        if (mounted) {
+          context
+              .read<AppDataProvider>()
+              .syncKfueitTimetable(targetClass: combinedClass);
+        }
+      }
+    }
 
     if (!mounted) return;
 
@@ -162,7 +178,7 @@ class _SignupScreenState extends State<SignupScreen> {
                 TextFormField(
                   controller: _departmentController,
                   decoration: const InputDecoration(
-                    labelText: 'Department',
+                    labelText: 'Department / Program (e.g. BS-COSC)',
                     border: OutlineInputBorder(),
                     prefixIcon: Icon(Icons.domain_outlined),
                   ),
@@ -179,7 +195,7 @@ class _SignupScreenState extends State<SignupScreen> {
                 TextFormField(
                   controller: _semesterController,
                   decoration: const InputDecoration(
-                    labelText: 'Current Semester',
+                    labelText: 'Semester & Section (e.g. 7C)',
                     border: OutlineInputBorder(),
                     prefixIcon: Icon(Icons.school_outlined),
                   ),
@@ -197,7 +213,7 @@ class _SignupScreenState extends State<SignupScreen> {
                   controller: _passwordController,
                   obscureText: _obscurePassword,
                   decoration: InputDecoration(
-                    labelText: 'Password (min 8 chars, 1 letter & 1 number)',
+                    labelText: 'Password (min 8 chars, 1 letter & 1 num)',
                     border: const OutlineInputBorder(),
                     prefixIcon: const Icon(Icons.lock_outline),
                     suffixIcon: IconButton(

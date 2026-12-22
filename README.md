@@ -86,9 +86,6 @@ UniPartner solves this problem by providing a private, student-centric workspace
 - **GPA & Cumulative CGPA Tracker:** Calculates semester GPA and multi-semester CGPA using quality points.
 - **GPA Target Calculator:** Computes the required future GPA needed to achieve a target CGPA given completed and expected credit hours.
 
-### Isolated University Task Module
-- **Firebase Auth Task:** An isolated module (`lib/firebase_task/`) providing email/password registration and login demonstration via `firebase_auth`, completely decoupled from UniPartner's main offline local storage.
-
 ## Tech Stack
 
 | Area | Technology |
@@ -101,7 +98,6 @@ UniPartner solves this problem by providing a private, student-centric workspace
 | **Local Notifications** | `flutter_local_notifications` (`^22.3.1`), `timezone` (`^0.11.1`), `flutter_timezone` (`^5.1.0`) |
 | **Design System** | Custom Neo-Brutalism (warm cream surfaces, 2px borders, offset shadows) |
 | **Branding Generators** | `flutter_launcher_icons` (`^0.14.3`), `flutter_native_splash` (`^2.4.4`) |
-| **Isolated Task Module** | `firebase_core` (`^3.12.1`), `firebase_auth` (`^5.5.1`) |
 
 ## Architecture
 
@@ -109,11 +105,6 @@ UniPartner utilizes a layered, feature-modular architecture. Presentation widget
 
 ```text
 lib/
-├── firebase_task/             # Isolated university Firebase Auth task module
-│   ├── firebase_auth_service.dart
-│   ├── firebase_home_screen.dart
-│   ├── firebase_login_screen.dart
-│   └── firebase_register_screen.dart
 ├── models/                    # Immutable data models & JSON serialization
 │   ├── assignment_model.dart
 │   ├── attendance_model.dart
